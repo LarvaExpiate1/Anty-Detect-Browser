@@ -177,6 +177,7 @@ function filteredProfiles() {
     if (S.filter.startsWith("st:") && (p.status || "") !== S.filter.slice(3)) return false;
     if (S.filter.startsWith("tag:") && !p.tags.includes(S.filter.slice(4))) return false;
     if (!q) return true;
+    if (/^[#№]?\d+$/.test(q)) return String(p.num) === q.replace(/^[#№]/, "");
     const hay = [p.name, p.notes, p.folder, p.status, p.login, p.proxy_info?.host, p.last_ip, p.last_country, ...p.tags].join(" ").toLowerCase();
     return hay.includes(q);
   }).sort((a, b) => {
@@ -248,7 +249,7 @@ function renderProfiles() {
       <td><label class="check"><input type="checkbox" data-check ${S.selected.has(p.id) ? "checked" : ""}><span></span></label></td>
       <td><div class="pname">
         <div class="os-badge ${p.color ? "colored" : ""}" title="${OS_NAME[p.os] || p.os}" style="${p.color ? `color:${p.color};border-color:${p.color}66;background:${p.color}1f` : ""}">${icon(OS_ICON[p.os] || "globe")}</div>
-        <div><div class="pname-title-row"><span class="pname-title" data-edit translate="no">${esc(p.name)}</span>
+        <div><div class="pname-title-row"><span class="pnum" title="Номер профиля: по нему можно искать и управлять из Telegram">#${p.num}</span><span class="pname-title" data-edit translate="no">${esc(p.name)}</span>
           <button class="star ${p.pinned ? "on" : ""}" data-pin title="${p.pinned ? "Открепить" : "Закрепить сверху"}">${icon("star")}</button>
           ${p.has_totp ? `<button class="star totp-btn" data-totp title="Скопировать код 2FA">${icon("shield")}</button>` : ""}
           ${statusBadge(p)}</div>
@@ -1177,6 +1178,88 @@ async function saveSource() {
   } finally { btn.disabled = false; }
 }
 
+/* ---------------------------------------------------------------- edit a saved proxy */
+/** "ip:port:login:pass", "login:pass@ip:port", "login:pass:ip:port", "scheme://..." -> parts (null if not a proxy). */
+function splitProxy(text) {
+  let s = (text || "").trim(), scheme = "";
+  const m = s.match(/^(https?|socks5h?|socks4):\/\//i);
+  if (m) { scheme = m[1].toLowerCase().replace("socks5h", "socks5").replace("https", "http"); s = s.slice(m[0].length); }
+  s = s.replace(/\/+$/, "");
+  const port = (v) => /^\d{1,5}$/.test(v) && +v > 0 && +v < 65536;
+  let host = "", p = "", user = "", pass = "";
+  if (s.includes("@")) {
+    const at = s.lastIndexOf("@"), auth = s.slice(0, at), hp = s.slice(at + 1);
+    const i = auth.indexOf(":"); user = i < 0 ? auth : auth.slice(0, i); pass = i < 0 ? "" : auth.slice(i + 1);
+    const j = hp.lastIndexOf(":"); host = hp.slice(0, j); p = hp.slice(j + 1);
+    try { user = decodeURIComponent(user); pass = decodeURIComponent(pass); } catch (_) { /* keep as is */ }
+  } else {
+    const parts = s.split(":");
+    if (parts.length === 2) [host, p] = parts;
+    else if (parts.length >= 4 && port(parts[1])) { host = parts[0]; p = parts[1]; user = parts[2]; pass = parts.slice(3).join(":"); }
+    else if (parts.length >= 4 && port(parts[3])) { user = parts[0]; pass = parts[1]; host = parts[2]; p = parts[3]; }
+    else return null;
+  }
+  if (!host || !port(p)) return null;
+  return { scheme, host, port: p, user, pass };
+}
+function pxeFill(parts) {
+  if (parts.scheme) pxeScheme(parts.scheme);
+  $("#pxe-host").value = parts.host; $("#pxe-port").value = parts.port; $("#pxe-user").value = parts.user; $("#pxe-pass").value = parts.pass;
+}
+function pxeScheme(v) { S.pxeScheme = v; setSeg($("#pxe-scheme"), "scheme", v); }
+function pxeUrl() {
+  const host = $("#pxe-host").value.trim(), port = $("#pxe-port").value.trim();
+  const user = $("#pxe-user").value, pass = $("#pxe-pass").value;
+  const auth = user ? `${encodeURIComponent(user)}:${encodeURIComponent(pass)}@` : "";
+  return `${S.pxeScheme}://${auth}${host}:${port}`;
+}
+function openProxyEdit(id) {
+  const x = S.proxies.find((p) => p.id === id); if (!x) return;
+  S.pxeFor = id;
+  const parts = splitProxy(x.url) || { scheme: x.scheme, host: x.host, port: String(x.port), user: "", pass: "" };
+  pxeScheme(parts.scheme || x.scheme || "http"); pxeFill(parts);
+  $("#pxe-paste").value = ""; $("#pxe-pass").type = "password"; $("#pxe-err").hidden = true; $("#pxe-test-res").textContent = "";
+  $("#pxe-note").textContent = x.profiles
+    ? `Профили с этим прокси (${x.profiles}) тоже получат новый. У запущенных он заработает со следующего запуска.`
+    : "Этот прокси пока не назначен ни одному профилю.";
+  $("#pxe-overlay").hidden = false;
+  setTimeout(() => $("#pxe-paste").focus(), 50);
+}
+function pxeValidate() {
+  const err = !$("#pxe-host").value.trim() ? "Укажите IP или хост"
+    : !/^\d{1,5}$/.test($("#pxe-port").value.trim()) || +$("#pxe-port").value > 65535 ? "Порт: число от 1 до 65535" : "";
+  $("#pxe-err").hidden = !err; $("#pxe-err").textContent = err;
+  return !err;
+}
+function bindProxyEdit() {
+  $("#pxe-scheme").addEventListener("click", (e) => { const b = e.target.closest("[data-scheme]"); if (b) pxeScheme(b.dataset.scheme); });
+  $("#pxe-paste").addEventListener("input", (e) => {
+    const parts = splitProxy(e.target.value);
+    e.target.classList.toggle("bad", !!e.target.value.trim() && !parts);
+    if (parts) pxeFill(parts);
+  });
+  // a whole proxy line pasted into the host field is split as well
+  $("#pxe-host").addEventListener("input", (e) => {
+    if (!e.target.value.includes(":") && !e.target.value.includes("@")) return;
+    const parts = splitProxy(e.target.value); if (parts) pxeFill(parts);
+  });
+  $("#pxe-eye").onclick = () => { const i = $("#pxe-pass"); i.type = i.type === "password" ? "text" : "password"; };
+  $("#pxe-test").onclick = async () => {
+    if (!pxeValidate()) return;
+    const out = $("#pxe-test-res"); out.textContent = "проверяю…"; out.className = "muted small";
+    const r = await call("test_proxy", pxeUrl(), S.pxeScheme);
+    out.textContent = r.ok ? `работает · ${r.ip} ${r.country || ""}` : r.error; out.className = `small ${r.ok ? "ok-text" : "err-text"}`;
+  };
+  $("#pxe-save").onclick = async () => {
+    if (!pxeValidate()) return;
+    const r = await call("update_proxy", S.pxeFor, pxeUrl(), S.pxeScheme);
+    if (!r.ok) { $("#pxe-err").hidden = false; $("#pxe-err").textContent = r.error; return; }
+    closeOverlays();
+    toast(r.profiles ? `Прокси изменён, профилей обновлено: ${r.profiles}` : "Прокси изменён");
+    await loadProxies(); loadProfiles();
+  };
+}
+
 /* ---------------------------------------------------------------- sync between PCs */
 function renderCloud(c) {
   if (!c) return;
@@ -1545,6 +1628,7 @@ function bind() {
     const r = await call("open_check_sites", S.fprFor);
     if (!r.ok) toast(r.error, "err"); else toast("Открываю сайты проверки в профиле", "info");
   };
+  bindProxyEdit();
   $("#cl-kind").onchange = cloudKind;
   $("#cl-save").onclick = async () => {
     const r = await call("cloud_save", { kind: $("#cl-kind").value, path: $("#cl-path").value, user: $("#cl-user").value, pass: $("#cl-pass").value,
@@ -1690,16 +1774,7 @@ function bind() {
     const id = tr.dataset.pid;
     if (e.target.closest("[data-pcheck]")) { e.target.checked ? S.selectedPx.add(id) : S.selectedPx.delete(id); return loadProxies(); }
     if (e.target.closest("[data-pxcheck]")) { await call("check_proxies", [id]); return loadProxies(); }
-    if (e.target.closest("[data-pxedit]")) {
-      const x = S.proxies.find((p) => p.id === id); if (!x) return;
-      const text = await promptBox("Изменить прокси", x.profiles
-        ? `Профили с этим прокси (${x.profiles}) тоже получат новый. У запущенных он начнёт работать со следующего запуска.`
-        : "Форматы: host:port:user:pass, user:pass@host:port, socks5://user:pass@host:port", x.url, "Сохранить");
-      if (text === null || text === x.url) return;
-      const r = await call("update_proxy", id, text, x.scheme);
-      if (!r.ok) toast(r.error, "err"); else { toast(r.profiles ? `Прокси изменён, профилей обновлено: ${r.profiles}` : "Прокси изменён"); await loadProxies(); loadProfiles(); }
-      return;
-    }
+    if (e.target.closest("[data-pxedit]")) { openProxyEdit(id); return; }
     if (e.target.closest("[data-pxdel]")) {
       if (await confirmBox("Удалить прокси из списка?", "Профили, которые его используют, сохранят свои настройки.")) { await call("delete_proxies", [id]); loadProxies(); }
     }
@@ -1916,7 +1991,7 @@ function bind() {
 }
 
 /* ---------------------------------------------------------------- boot */
-const UI_VERSION = "0.9.1";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
+const UI_VERSION = "0.9.2";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
 async function boot() {
   api = window.pywebview.api;
   const info = await call("app_info");

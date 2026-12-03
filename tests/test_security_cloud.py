@@ -5,11 +5,10 @@ import pytest
 from app import secure
 from app.storage import Profile
 
-from .test_v07 import api  # noqa: F401  (fixture)
 
 
 @pytest.fixture(autouse=True)
-def _no_master_key(api):  # noqa: F811
+def _no_master_key(api):
     secure.set_master(None)
     api._settings.update(password_hash="", master_encrypt=False, master_salt="", sync_kind="", sync_deleted=[])
     api._unlocked = True
@@ -19,7 +18,7 @@ def _no_master_key(api):  # noqa: F811
     api._settings.update(password_hash="", master_encrypt=False, master_salt="", sync_kind="")
 
 
-def test_master_encrypt_roundtrip(api):  # noqa: F811
+def test_master_encrypt_roundtrip(api):
     p = api._profiles.create(Profile(name="acc", login="me", password="s3cret", totp="JBSWY3DPEHPK3PXP",
                                      proxy="http://u:p@1.2.3.4:8080"))
     api._proxies.add("http://u:p@1.2.3.4:8080")
@@ -62,7 +61,7 @@ def test_master_encrypt_roundtrip(api):  # noqa: F811
     assert api._profiles.get(p.id).password == "s3cret"
 
 
-def test_cloud_sync_between_two_pcs(api, tmp_path, monkeypatch):  # noqa: F811
+def test_cloud_sync_between_two_pcs(api, tmp_path, monkeypatch):
     from app import cloudsync
     from app.storage import ProfileStore, Settings
 
@@ -131,6 +130,6 @@ def test_settings_keep_api_token_and_language(tmp_path):
     assert Settings(tmp_path / "s.json").get("tg_token") == "1:x"
 
 
-def test_language_setting(api):  # noqa: F811
+def test_language_setting(api):
     assert api.set_settings({"language": "en"})["ok"] and api.app_info()["language"] == "en"
     assert api.set_settings({"language": "xx"})["ok"] and api.app_info()["language"] == "ru"

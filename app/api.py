@@ -1731,17 +1731,21 @@ class Api:
 
     def _tg_do(self, cmd: str, arg: str) -> Any:
         allp = self._profiles.all()
-        num = {p.id: i + 1 for i, p in enumerate(allp)}
+        allp = sorted(allp, key=lambda p: p.num)
 
         def line(p: Profile) -> str:
             st = self._status.get(p.id, "")
             ip = f" · {p.last_ip} {p.last_country}".rstrip() if p.last_ip else ""
-            return f"{num[p.id]}. {p.name}{ip}" + (f"\n   {st}" if st and self._launcher.is_running(p.id) else "")
+            return f"#{p.num} {p.name}{ip}" + (f"\n   {st}" if st and self._launcher.is_running(p.id) else "")
 
         def one() -> Profile:
+            if not arg and len(allp) == 1:
+                return allp[0]  # the only profile: no need to name it
             found = telegram.pick(allp, arg)
             if not found:
-                raise ValueError(f"Профиль «{arg}» не найден" if arg else "Укажите имя или номер профиля")
+                head = f"Профиль «{arg}» не найден." if arg else f"Укажите профиль: /{cmd} {allp[0].num if allp else 1} или /{cmd} {allp[0].name if allp else 'имя'}"
+                return_list = "\n".join(line(p) for p in allp[:40])
+                raise ValueError(head + ("\n\n" + return_list if return_list else "\n\nПрофилей пока нет"))
             if len(found) > 1:
                 raise ValueError("Подходит несколько:\n" + "\n".join(line(p) for p in found[:15]))
             return found[0]

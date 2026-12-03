@@ -603,3 +603,8 @@ td .small .ico { width: 12px; height: 12px; vertical-align: -2px; margin-right: 
 /* ---------- 0.9: master password, sync between PCs ---------- */
 .mk-row { margin-top: 14px; }
 .spinner.inline { display: inline-block; width: 12px; height: 12px; vertical-align: -2px; margin-right: 4px; }
+
+/* ---------- 0.9.2: profile numbers, proxy editor ---------- */
+.pnum { font-size: 11px; font-weight: 600; color: var(--faint, #6b7287); margin-right: 6px; font-variant-numeric: tabular-nums; }
+.pxe-port { width: 130px; flex: none; }
+#pxe-paste.bad { border-color: var(--red); }

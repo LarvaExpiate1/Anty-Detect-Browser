@@ -6,7 +6,6 @@ from app import __version__
 from app.launcher import BrowserSession
 from app.storage import Profile
 
-from .test_v07 import api  # noqa: F401  (fixture)
 
 
 def test_session_thread_ends_and_is_not_alive():
@@ -30,7 +29,7 @@ def test_ui_version_matches_app():
     assert re.search(r'const UI_VERSION = "([^"]+)"', js).group(1) == __version__
 
 
-def test_update_proxy(api):  # noqa: F811
+def test_update_proxy(api):
     api._proxies.delete([x["id"] for x in api._proxies.all()])
     a = api._proxies.add("socks5://u:p@1.1.1.1:1080")
     b = api._proxies.add("http://2.2.2.2:80")
@@ -43,3 +42,23 @@ def test_update_proxy(api):  # noqa: F811
     assert not api.update_proxy(a["id"], "garbage")["ok"]
     assert not api.update_proxy("nope", "3.3.3.3:80")["ok"]
     del b
+
+
+def test_profile_numbers(api, tmp_path):
+    st = api._profiles
+    for p in st.all():
+        st.delete(p)
+    a = st.create(Profile(name="a"))
+    b = st.create(Profile(name="b"))
+    assert (a.num, b.num) == (1, 2)
+    st.delete(a)
+    c = st.create(Profile(name="c"))
+    assert c.num == 3  # numbers are never reused while higher ones exist
+    clone = st.clone(b)
+    assert clone.num == 4
+    # profiles from an older version get numbers on load, in creation order
+    for p in st.all():
+        p.num = 0
+        st.save(p, touch=False)
+    st._ensure_nums()
+    assert [p.num for p in st.all()] == [1, 2, 3]

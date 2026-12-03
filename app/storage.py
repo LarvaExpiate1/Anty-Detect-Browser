@@ -43,6 +43,7 @@ def _write_json(path: Path, data: Any, indent: Optional[int] = 2) -> None:
 class Profile:
     name: str
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    num: int = 0                 # permanent number shown in the list (#12), used by the Telegram bot
     os: str = "windows"
     proxy: str = ""              # socks5://user:pass@1.2.3.4:1080 (empty = direct)
     change_ip_url: str = ""      # mobile proxies: URL that rotates the exit IP
@@ -204,6 +205,26 @@ class ProfileStore:
         self._cache: Dict[str, Profile] = {}
         for p in sorted(x for x in self.root.glob("*/profile.json") if not x.parent.name.startswith(".")):
             self.load(p.parent.name)
+        self._ensure_nums()
+
+    def next_num(self) -> int:
+        with self._lock:
+            return max((p.num for p in self._cache.values()), default=0) + 1
+
+    def _ensure_nums(self) -> None:
+        """Give every profile a unique number (profiles from older versions have none)."""
+        with self._lock:
+            seen, fix = set(), []
+            for p in sorted(self._cache.values(), key=lambda pr: (pr.created, pr.name)):
+                if p.num <= 0 or p.num in seen:
+                    fix.append(p)
+                else:
+                    seen.add(p.num)
+            n = max(seen, default=0)
+            for p in fix:
+                n += 1
+                p.num = n
+                self.save(p, touch=False)
 
     def load(self, pid: str) -> Optional[Profile]:
         """(Re)read one profile from disk, e.g. after restoring it from a backup."""
@@ -249,6 +270,7 @@ class ProfileStore:
             _write_json(profile.dir / "profile.json", _to_disk(profile))
 
     def create(self, profile: Profile) -> Profile:
+        profile.num = self.next_num()
         profile.regenerate_fingerprint()
         self.save(profile)
         return profile
@@ -294,6 +316,9 @@ class ProfileStore:
         p = self.load(pid)
         if p is None:
             raise ValueError("Профиль повреждён")
+        if p.num <= 0 or any(q.num == p.num and q.id != p.id for q in self.all()):
+            p.num = self.next_num()
+            self.save(p, touch=False)
         if p.id != pid:
             p.id = pid
             self.save(p)
@@ -357,6 +382,11 @@ class ProfileStore:
         meta = json.loads((stage / "profile.json").read_text(encoding="utf-8"))
         meta["id"] = pid
         pr = profile_from_dict(meta)
+        mine = self.get(pid)
+        if mine:
+            pr.num = mine.num  # numbers are per PC: keep this PC's number
+        elif pr.num <= 0 or any(p.num == pr.num for p in self.all()):
+            pr.num = self.next_num()
         dest = self.root / pid
         with self._lock:
             if dest.exists():
@@ -374,6 +404,7 @@ class ProfileStore:
                     meta[k] = secure.unprotect(meta[k])
             pr = profile_from_dict(meta)
             pr.id = uuid.uuid4().hex[:12]
+            pr.num = self.next_num()
             if self.get(meta.get("id", "")):
                 pr.name += " (импорт)"
             pr.dir.mkdir(parents=True)

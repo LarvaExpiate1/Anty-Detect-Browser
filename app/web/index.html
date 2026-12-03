@@ -653,6 +653,39 @@
   </div>
 </div>
 
+<!-- modal: edit proxy -->
+<div class="overlay center" id="pxe-overlay" hidden>
+  <div class="modal">
+    <div class="drawer-head"><h2>Изменить прокси</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
+    <div class="modal-body">
+      <label class="field"><span>Вставьте строку целиком <small class="faint">(поля ниже заполнятся сами)</small></span>
+        <input id="pxe-paste" autocomplete="off" placeholder="ip:port:login:pass  ·  login:pass@ip:port  ·  socks5://login:pass@ip:port"></label>
+      <div class="field"><span>Протокол</span>
+        <div class="segmented small" id="pxe-scheme">
+          <button type="button" data-scheme="http">HTTP</button>
+          <button type="button" data-scheme="socks5">SOCKS5</button>
+          <button type="button" data-scheme="socks4">SOCKS4</button>
+        </div></div>
+      <div class="row2">
+        <label class="field grow"><span>IP или хост</span><input id="pxe-host" autocomplete="off" placeholder="161.77.143.82"></label>
+        <label class="field pxe-port"><span>Порт</span><input id="pxe-port" inputmode="numeric" autocomplete="off" placeholder="50100"></label>
+      </div>
+      <div class="row2">
+        <label class="field"><span>Логин</span><input id="pxe-user" autocomplete="off"></label>
+        <label class="field"><span>Пароль</span><div class="inline"><input id="pxe-pass" type="password" autocomplete="new-password"><button type="button" class="btn btn-ghost" id="pxe-eye" title="Показать"><span data-icon="eye"></span></button></div></label>
+      </div>
+      <p class="hint small" id="pxe-note"></p>
+      <p class="err-text small" id="pxe-err" hidden></p>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn btn-ghost" id="pxe-test"><span data-icon="activity"></span>Проверить</button>
+      <span class="muted small" id="pxe-test-res"></span><span class="grow"></span>
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button class="btn btn-primary" id="pxe-save"><span data-icon="check"></span>Сохранить</button>
+    </div>
+  </div>
+</div>
+
 <!-- modal: fingerprint check report -->
 <div class="overlay center" id="fpr-overlay" hidden>
   <div class="modal wide">

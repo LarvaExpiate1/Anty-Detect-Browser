@@ -31,3 +31,21 @@ def store(tmp_path):
     from app.storage import ProfileStore
 
     return ProfileStore(tmp_path / "profiles")
+
+
+@pytest.fixture
+def api(monkeypatch):
+    """A real Api without the background threads that go to the network."""
+    import app.api as A
+
+    monkeypatch.setattr(A.BrowserSetup, "start", lambda self: None)
+    monkeypatch.setattr(A.Updater, "check_async", lambda self: None)
+    monkeypatch.setattr(A.backup.AutoBackup, "start", lambda self: None)
+    monkeypatch.setattr(A.scheduler.Scheduler, "start", lambda self: None)
+    a = A.Api()
+    for p in a._profiles.all():
+        a._profiles.delete(p)
+    from app.storage import DEFAULT_STATUSES
+
+    a._settings.update(max_running=0, statuses=DEFAULT_STATUSES)
+    yield a

@@ -6,7 +6,6 @@ import pytest
 from app import scenarios
 from app.storage import Profile
 
-from .test_v07 import api  # noqa: F401  (fixture)
 
 
 def test_build_blocks_and_errors():
@@ -50,7 +49,7 @@ def test_events_to_steps():
     assert st[0]["text"] == "hello" and st[3]["percent"] == 50
 
 
-def test_parse_and_import_accounts(api):  # noqa: F811
+def test_parse_and_import_accounts(api):
     cookies = json.dumps([{"name": "a", "value": "b", "domain": ".x.com", "path": "/"}])
     text = "\n".join([
         "# comment",
@@ -74,7 +73,7 @@ def test_parse_and_import_accounts(api):  # noqa: F811
     assert len(ps) == 1 and ps[0].login == "bob@mail.com" and ps[0].totp == "JBSWY3DPEHPK3PXP"
 
 
-def test_scenario_api(api):  # noqa: F811
+def test_scenario_api(api):
     r = api.save_scenario({"name": "t", "steps": [{"type": "log", "text": "hi"}]})
     assert r["ok"]
     sid = r["scenario"]["id"] if "scenario" in r else scenarios.list_all()[0]["id"]
@@ -105,7 +104,7 @@ def test_fp_report_levels():
     assert netinfo.fmt_bytes(1536) == "2 КБ" and netinfo.fmt_bytes(5 * 1024 ** 3) == "5.0 ГБ"
 
 
-def test_ip_history_and_duplicates(api):  # noqa: F811
+def test_ip_history_and_duplicates(api):
     a = api._profiles.create(Profile(name="a"))
     b = api._profiles.create(Profile(name="b"))
     api._on_ip(a.id, "1.1.1.1", "US")
@@ -120,7 +119,7 @@ def test_ip_history_and_duplicates(api):  # noqa: F811
     assert clone.ip_history == [] and clone.traffic == 0
 
 
-def test_proxy_source_fetch(api, monkeypatch):  # noqa: F811
+def test_proxy_source_fetch(api, monkeypatch):
     import requests
 
     class R:
@@ -150,7 +149,7 @@ def test_proxy_source_fetch(api, monkeypatch):  # noqa: F811
     assert api.list_proxy_sources() == [] and [x["url"] for x in api._proxies.all()] == ["socks5://1.1.1.1:80"]
 
 
-def test_telegram_bind_and_commands(api, monkeypatch):  # noqa: F811
+def test_telegram_bind_and_commands(api, monkeypatch):
     from app import telegram
 
     sent = []
@@ -181,7 +180,11 @@ def test_telegram_bind_and_commands(api, monkeypatch):  # noqa: F811
     assert "останавливаю" in sent[-1][1]["text"]
     msg(222, "/shot 1")
     assert "не запущен" in sent[-1][1]["text"]
-    assert telegram.pick(api._profiles.all(), "2")[0].name == api._profiles.all()[1].name
+    two = api._profiles.all()[1]
+    assert telegram.pick(api._profiles.all(), f"#{two.num}") == [two]
+    msg(222, "/ip")
+    assert "Укажите профиль" in sent[-1][1]["text"] and f"#{two.num} " in sent[-1][1]["text"]
+    assert not sent[-1][1]["text"].startswith("Ошибка")
     # notifications respect the switch list
     api._settings.update(tg_enabled=True)
     n = len(sent)

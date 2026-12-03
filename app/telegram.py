@@ -128,6 +128,8 @@ class Bot:
             return
         try:
             res = self._handler(cmd.lstrip("/"), arg.strip())
+        except ValueError as exc:  # a hint for the user, not a failure
+            res = str(exc)
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
             res = f"Ошибка: {exc}"
@@ -170,12 +172,12 @@ class Bot:
 
 
 def pick(profiles: List[Any], arg: str) -> List[Any]:
-    """Profiles by number in the list (1-based), exact name, or name substring."""
-    arg = (arg or "").strip()
+    """Profiles by their number (#12 or 12), exact name, or name substring."""
+    arg = (arg or "").strip().lstrip("#№")
     if not arg:
         return []
-    if arg.isdigit() and 0 < int(arg) <= len(profiles):
-        return [profiles[int(arg) - 1]]
+    if arg.isdigit():
+        return [p for p in profiles if getattr(p, "num", 0) == int(arg)]
     low = arg.lower()
     exact = [p for p in profiles if p.name.lower() == low]
     return exact or [p for p in profiles if low in p.name.lower() or low == (p.login or "").lower()]
