@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anty Detect Browser</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">
+        <svg viewBox="0 0 32 32" width="30" height="30"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7c8cff"/><stop offset="1" stop-color="#b06cff"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lg)"/><path d="M9 20.5c2.2-6.3 5.4-9.5 9.6-9.5 2.1 0 3.6.8 4.4 2.3-1.9-.6-3.6-.2-5 1.2 2.4.1 3.9 1.1 4.5 3-2.6-1.4-5.4-1.3-8.2.4-1.9 1.2-3.7 2-5.3 2.6z" fill="#fff"/></svg>
+      </div>
+      <div><div class="brand-name">Anty Detect</div><div class="brand-sub">browser</div></div>
+    </div>
+    <nav>
+      <a class="nav-item active" data-page="profiles"><span data-icon="users"></span>Профили<span class="nav-count" id="cnt-profiles">0</span></a>
+      <a class="nav-item" data-page="proxies"><span data-icon="globe"></span>Прокси<span class="nav-count" id="cnt-proxies">0</span></a>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="running-pill"><span class="dot dot-green"></span>Запущено: <b id="cnt-running">0</b></div>
+      <div class="version" id="version">v0.0.0</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- ========== PROFILES ========== -->
+    <section class="page" id="page-profiles">
+      <header class="topbar">
+        <div>
+          <h1>Профили</h1>
+          <p class="subtitle">Изолированные браузеры: свой отпечаток, cookies и прокси у каждого</p>
+        </div>
+        <div class="top-actions">
+          <label class="search"><span data-icon="search"></span><input id="search" placeholder="Поиск по названию, прокси, тегам…"></label>
+          <button class="btn btn-ghost" id="btn-import-top"><span data-icon="upload"></span>Импорт прокси</button>
+          <button class="btn btn-primary" id="btn-new"><span data-icon="plus"></span>Создать профиль</button>
+        </div>
+      </header>
+      <div class="filters" id="filters"></div>
+      <div class="table-card">
+        <table class="table" id="profiles-table">
+          <thead><tr>
+            <th class="col-check"><label class="check"><input type="checkbox" id="check-all"><span></span></label></th>
+            <th>Название</th><th>Статус</th><th>Прокси</th><th>Заметка</th><th class="col-actions"></th>
+          </tr></thead>
+          <tbody id="profiles-body"></tbody>
+        </table>
+        <div class="empty" id="profiles-empty" hidden>
+          <div class="empty-icon"><span data-icon="users"></span></div>
+          <h3>Профилей пока нет</h3>
+          <p>Создайте первый профиль или импортируйте список прокси, и для каждого создастся отдельный профиль</p>
+          <div class="empty-actions">
+            <button class="btn btn-ghost" data-action="import"><span data-icon="upload"></span>Импорт прокси</button>
+            <button class="btn btn-primary" data-action="new"><span data-icon="plus"></span>Создать профиль</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== PROXIES ========== -->
+    <section class="page" id="page-proxies" hidden>
+      <header class="topbar">
+        <div>
+          <h1>Прокси</h1>
+          <p class="subtitle">Сохранённые прокси. Их можно выбрать при создании профиля</p>
+        </div>
+        <div class="top-actions">
+          <button class="btn btn-ghost" id="btn-check-all-proxies"><span data-icon="activity"></span>Проверить все</button>
+          <button class="btn btn-primary" id="btn-add-proxies"><span data-icon="plus"></span>Добавить прокси</button>
+        </div>
+      </header>
+      <div class="table-card">
+        <table class="table">
+          <thead><tr>
+            <th class="col-check"><label class="check"><input type="checkbox" id="check-all-px"><span></span></label></th>
+            <th>Прокси</th><th>Статус</th><th>Внешний IP</th><th>Часовой пояс</th><th>Профилей</th><th class="col-actions"></th>
+          </tr></thead>
+          <tbody id="proxies-body"></tbody>
+        </table>
+        <div class="empty" id="proxies-empty" hidden>
+          <div class="empty-icon"><span data-icon="globe"></span></div>
+          <h3>Список прокси пуст</h3>
+          <p>Добавьте прокси списком: по одному на строку, в любом популярном формате</p>
+          <div class="empty-actions"><button class="btn btn-primary" data-action="import"><span data-icon="plus"></span>Добавить прокси</button></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- bulk action bar -->
+<div class="bulkbar" id="bulkbar" hidden>
+  <span class="bulk-count" id="bulk-count"></span>
+  <div class="bulk-actions" id="bulk-actions"></div>
+  <button class="icon-btn" id="bulk-clear" title="Снять выделение"><span data-icon="x"></span></button>
+</div>
+
+<!-- drawer: create / edit profile -->
+<div class="overlay" id="drawer-overlay" hidden>
+  <div class="drawer" role="dialog">
+    <div class="drawer-head">
+      <h2 id="drawer-title">Новый профиль</h2>
+      <button class="icon-btn" data-close><span data-icon="x"></span></button>
+    </div>
+    <div class="tabs" id="drawer-tabs">
+      <button class="tab active" data-tab="main">Основное</button>
+      <button class="tab" data-tab="proxy">Прокси</button>
+      <button class="tab" data-tab="fp">Отпечаток</button>
+      <button class="tab" data-tab="adv">Дополнительно</button>
+    </div>
+    <form class="drawer-body" id="profile-form" autocomplete="off">
+      <div class="tab-pane" data-pane="main">
+        <label class="field"><span>Название</span><input name="name" placeholder="Например: GitHub — тест 1" required></label>
+        <label class="field"><span>Теги</span><input name="tags" placeholder="через запятую: github, работа"></label>
+        <label class="field"><span>Стартовая страница</span><input name="start_url" placeholder="https://github.com"></label>
+        <label class="field"><span>Заметка</span><textarea name="notes" rows="4" placeholder="Любая информация о профиле"></textarea></label>
+      </div>
+      <div class="tab-pane" data-pane="proxy" hidden>
+        <div class="segmented" id="proxy-mode">
+          <button type="button" data-mode="none" class="active">Без прокси</button>
+          <button type="button" data-mode="saved">Из списка</button>
+          <button type="button" data-mode="new">Новый</button>
+        </div>
+        <div id="proxy-saved" hidden>
+          <label class="field"><span>Сохранённый прокси</span><select id="proxy-select"></select></label>
+        </div>
+        <div id="proxy-new" hidden>
+          <div class="field"><span>Тип</span>
+            <div class="segmented small" id="proxy-type">
+              <button type="button" data-type="http" class="active">HTTP</button>
+              <button type="button" data-type="socks5">SOCKS5</button>
+              <button type="button" data-type="socks4">SOCKS4</button>
+            </div>
+          </div>
+          <label class="field"><span>Прокси</span><input id="proxy-input" placeholder="host:port:user:pass"></label>
+          <p class="hint">Форматы: <code>host:port</code> · <code>host:port:user:pass</code> · <code>user:pass@host:port</code> · <code>socks5://user:pass@host:port</code></p>
+        </div>
+        <div id="proxy-check-row" hidden>
+          <button type="button" class="btn btn-ghost" id="btn-test-proxy"><span data-icon="activity"></span>Проверить соединение</button>
+          <div class="proxy-result" id="proxy-result"></div>
+        </div>
+        <div class="info-box"><span data-icon="info"></span><div>Часовой пояс, язык, геолокация и WebRTC-IP автоматически подстраиваются под IP прокси. Отключить это можно на вкладке «Дополнительно».</div></div>
+      </div>
+      <div class="tab-pane" data-pane="fp" hidden>
+        <div class="field"><span>Операционная система</span>
+          <div class="os-cards" id="os-cards">
+            <button type="button" data-os="windows"><span data-icon="windows"></span>Windows</button>
+            <button type="button" data-os="macos"><span data-icon="apple"></span>macOS</button>
+            <button type="button" data-os="linux"><span data-icon="linux"></span>Linux</button>
+          </div>
+        </div>
+        <div class="fp-card" id="fp-card"></div>
+        <button type="button" class="btn btn-ghost" id="btn-regen" hidden><span data-icon="refresh"></span>Сгенерировать новый отпечаток</button>
+      </div>
+      <div class="tab-pane" data-pane="adv" hidden>
+        <label class="toggle-row"><div><b>Подстройка под IP</b><small>Часовой пояс, геолокация и язык по IP прокси</small></div><span class="toggle"><input type="checkbox" name="geoip"><i></i></span></label>
+        <label class="toggle-row"><div><b>Отключить WebRTC</b><small>Полностью. Обычно не нужно: WebRTC и так показывает IP прокси</small></div><span class="toggle"><input type="checkbox" name="block_webrtc"><i></i></span></label>
+        <label class="toggle-row"><div><b>Не загружать картинки</b><small>Экономия трафика прокси</small></div><span class="toggle"><input type="checkbox" name="block_images"><i></i></span></label>
+        <label class="field"><span>Язык браузера</span><input name="locale" placeholder="Пусто = по IP прокси. Например: en-US, en"></label>
+      </div>
+    </form>
+    <div class="drawer-foot">
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button class="btn btn-primary" id="btn-save"><span data-icon="check"></span>Сохранить</button>
+    </div>
+  </div>
+</div>
+
+<!-- modal: import proxies -->
+<div class="overlay center" id="import-overlay" hidden>
+  <div class="modal">
+    <div class="drawer-head"><h2>Добавить прокси</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
+    <div class="modal-body">
+      <div class="field"><span>Тип по умолчанию (если не указан в строке)</span>
+        <div class="segmented small" id="import-type">
+          <button type="button" data-type="http" class="active">HTTP</button>
+          <button type="button" data-type="socks5">SOCKS5</button>
+          <button type="button" data-type="socks4">SOCKS4</button>
+        </div>
+      </div>
+      <label class="field"><span>Список прокси, по одному на строку</span>
+        <textarea id="import-text" rows="9" placeholder="1.2.3.4:8080&#10;1.2.3.4:1080:user:pass&#10;socks5://user:pass@host:port"></textarea></label>
+      <label class="toggle-row"><div><b>Создать профиль на каждый прокси</b><small>У каждого будет свой уникальный отпечаток</small></div><span class="toggle"><input type="checkbox" id="import-create"><i></i></span></label>
+      <label class="field" id="import-prefix-row" hidden><span>Префикс названия</span><input id="import-prefix" value="Профиль"></label>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button class="btn btn-primary" id="btn-import"><span data-icon="check"></span>Добавить</button>
+    </div>
+  </div>
+</div>
+
+<!-- modal: confirm -->
+<div class="overlay center" id="confirm-overlay" hidden>
+  <div class="modal small">
+    <div class="modal-body">
+      <div class="confirm-icon"><span data-icon="alert"></span></div>
+      <h3 id="confirm-title"></h3>
+      <p id="confirm-text"></p>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button class="btn btn-danger" id="confirm-ok">Удалить</button>
+    </div>
+  </div>
+</div>
+
+<div class="menu" id="row-menu" hidden></div>
+<div class="toasts" id="toasts"></div>
+<script src="app.js"></script>
+</body>
+</html>
