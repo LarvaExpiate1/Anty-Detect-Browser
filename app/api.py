@@ -17,7 +17,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -32,24 +32,30 @@ from .updater import Updater
 
 EDITABLE = {"name", "os", "proxy", "change_ip_url", "start_url", "notes", "tags", "color", "pinned",
             "locale", "geoip", "block_webrtc", "block_images", "restore_tabs", "use_extensions", "economy",
-            "folder", "fp", "status", "login", "password", "totp", "fields"}
+            "folder", "fp", "status", "login", "password", "totp", "fields",
+            "rotation", "rotation_hours", "rotation_pool", "rotation_country"}
 FIELD_NAMES = {"name": "название", "os": "ОС", "proxy": "прокси", "change_ip_url": "ссылка смены IP",
                "start_url": "стартовая страница", "notes": "заметка", "tags": "теги", "color": "цвет",
                "pinned": "закрепление", "locale": "язык", "geoip": "гео по IP", "block_webrtc": "WebRTC",
                "block_images": "картинки", "restore_tabs": "восстановление вкладок", "use_extensions": "расширения",
                "economy": "экономия памяти", "folder": "папка", "fp": "параметры отпечатка", "status": "статус",
-               "login": "логин", "password": "пароль", "totp": "ключ 2FA", "fields": "свои поля"}
+               "login": "логин", "password": "пароль", "totp": "ключ 2FA", "fields": "свои поля",
+               "rotation": "ротация прокси", "rotation_hours": "ротация прокси", "rotation_pool": "ротация прокси",
+               "rotation_country": "ротация прокси"}
 # what a profile template keeps (not the account, the proxy, custom field values or the history)
 TEMPLATE_KEYS = ("os", "fp", "geoip", "block_webrtc", "block_images", "restore_tabs", "use_extensions", "economy",
-                 "locale", "start_url", "tags", "color", "folder", "status", "notes")
+                 "locale", "start_url", "tags", "color", "folder", "status", "notes",
+                 "rotation", "rotation_hours", "rotation_pool", "rotation_country")
 FIELD_TYPES = ("text", "number", "date", "url")
 # settings the UI may change (password, token and bookkeeping have their own methods)
 USER_SETTINGS = {"check_proxy_before_launch": bool, "api_enabled": bool, "api_port": int,
                  "backup_enabled": bool, "backup_keep": int, "backup_with_browser_data": bool,
                  "update_check": bool, "check_sites": list, "search_engine": str,
                  "proxy_autoreplace": bool, "warmup_sites": list, "warmup_count": int, "warmup_per_site": int,
-                 "trash_days": int, "max_running": int, "theme": str, "sync_delay_max": int, "language": str}
+                 "trash_days": int, "max_running": int, "theme": str, "sync_delay_max": int, "language": str,
+                 "thumbnails": bool}
 # callable while the app is locked with a password
+JOURNAL_SCAN = 400  # journal entries per profile the overview reads
 UNLOCKED_METHODS = {"app_info", "unlock", "setup_status", "get_state", "running_count", "shutdown"}
 # fields a running profile may change
 LIVE_EDIT = {"name", "notes", "tags", "color", "pinned", "fields", "status", "folder"}
@@ -207,7 +213,9 @@ class Api:
     def _on_exit(self, pid: str, tabs: List[str]) -> None:
         s = self._launcher.sessions.get(pid)
         used = s.traffic if s else 0
-        self._log(pid, "stop", f"Закрыт, вкладок: {len(tabs)}" + (f", трафик ≈ {netinfo.fmt_bytes(used)}" if used else ""))
+        if p0 := self._profiles.get(pid):
+            p0.log_event("stop", f"Закрыт, вкладок: {len(tabs)}" + (f", трафик ≈ {netinfo.fmt_bytes(used)}" if used else ""),
+                         bytes=used)
         with self._lock:
             p = self._profiles.get(pid)
             if p and ((tabs and p.restore_tabs) or used):
@@ -420,6 +428,17 @@ class Api:
             raise ValueError("Ключ 2FA: нужен base32 (буквы A-Z и цифры 2-7) или ссылка otpauth://")
         if "fields" in d:
             d["fields"] = self._clean_fields(d["fields"])
+        if "rotation" in d and d["rotation"] not in ("", "launch", "hours"):
+            raise ValueError("Ротация прокси: неизвестный режим")
+        if "rotation_hours" in d:
+            try:
+                d["rotation_hours"] = max(1, min(24 * 30, int(d["rotation_hours"])))
+            except (TypeError, ValueError):
+                raise ValueError("Ротация прокси: часы — это число") from None
+        if "rotation_country" in d:
+            d["rotation_country"] = str(d["rotation_country"] or "").strip().upper()[:2]
+        if "rotation_pool" in d:
+            d["rotation_pool"] = str(d["rotation_pool"] or "")
         if d.get("status") and d["status"] not in {s["name"] for s in self._settings.get("statuses")}:
             d["status"] = ""
         if "color" in d and d["color"] not in COLORS:
@@ -605,7 +624,9 @@ class Api:
                 proxies = [parse_proxy(data["proxy"], data.get("proxy_type") or "http").url() if data["proxy"] else ""]
             simple = self._clean({k: data[k] for k in ("folder", "status", "color", "os", "start_url", "notes",
                                                        "locale", "geoip", "block_webrtc", "block_images",
-                                                       "restore_tabs", "use_extensions", "economy") if k in data})
+                                                       "restore_tabs", "use_extensions", "economy", "rotation",
+                                                       "rotation_hours", "rotation_pool", "rotation_country")
+                                   if k in data})
             tags = self._clean({"tags": data["tags"]})["tags"] if "tags" in data else None
             fp_patch = {k: v for k, v in (data.get("fp") or {}).items() if k in fpconfig.DEFAULTS}
             raw_fields = data.get("fields") or {}
@@ -786,7 +807,12 @@ class Api:
         if not p:
             return False
         addons = extensions.enabled_dirs(self._settings.get("disabled_extensions"))
+        try:
+            self._rotate(p)
+        except Exception:  # noqa: BLE001  rotation is a bonus: launch with the current proxy
+            traceback.print_exc()
         if not self._launcher.launch(p, addons if p.use_extensions else [],
+                                     thumbnails=bool(self._settings.get("thumbnails")),
                                      check_proxy_first=bool(self._settings.get("check_proxy_before_launch")),
                                      headless=kw.get("headless", False), script=kw.get("script", ""),
                                      extra_urls=kw.get("urls"), scenario=kw.get("scenario"),
@@ -800,6 +826,145 @@ class Api:
                 f", сценарий {kw['scenario']['name']}" if kw.get("scenario") else "")
         p.log_event("launch", "Запуск" + (" без окна" if kw.get("headless") else "") + what)
         return True
+
+    # ------------------------------------------------------------ proxy rotation
+    def _rotation_due(self, p: Profile) -> bool:
+        if p.rotation == "launch":
+            return True
+        if p.rotation == "hours":
+            if not p.rotated_at:
+                return True
+            try:
+                age = (datetime.now() - datetime.fromisoformat(p.rotated_at)).total_seconds()
+            except ValueError:
+                return True
+            return age >= p.rotation_hours * 3600
+        return False
+
+    def _rotation_pool(self, p: Profile) -> List[Dict[str, Any]]:
+        items = [it for it in self._proxies.all() if it.get("status") != "error"]
+        if p.rotation_pool.startswith("src:"):
+            items = [it for it in items if it.get("source") == p.rotation_pool[4:]]
+        if p.rotation_country:
+            items = [it for it in items if (it.get("country") or "").upper() == p.rotation_country]
+        return items
+
+    def _rotate(self, p: Profile) -> str:
+        """Give the profile the next proxy from its pool when rotation is due. Picks the proxy used
+        longest ago, avoiding ones that running profiles use now and ones other profiles keep."""
+        if not p.rotation or not self._rotation_due(p):
+            return ""
+        with self._lock:
+            pool = [it for it in self._rotation_pool(p) if it["url"] != p.proxy]
+            if not pool:
+                p.log_event("proxy", "Ротация: в пуле нет другого рабочего прокси"
+                            + (f" страны {p.rotation_country} (проверьте прокси, страна известна после проверки)"
+                               if p.rotation_country else ""))
+                return ""
+            running = {q.proxy for q in self._profiles.all() if q.id != p.id and self._launcher.is_running(q.id)}
+            kept = {q.proxy for q in self._profiles.all() if q.id != p.id and not q.rotation}
+            pool.sort(key=lambda it: (it["url"] in running, it["url"] in kept, it.get("last_used") or ""))
+            it = pool[0]
+            self._proxies.update(it["id"], last_used=datetime.now().isoformat(timespec="seconds"))
+            p.proxy = it["url"]
+            p.rotated_at = datetime.now().isoformat(timespec="seconds")
+            self._profiles.save(p)
+            info = _proxy_info(it["url"])
+            p.log_event("proxy", f"Ротация: новый прокси {info['host']}:{info['port']}"
+                        + (f" ({it['country']})" if it.get("country") else ""))
+            return it["url"]
+
+    def rotation_pool_size(self, pool: str, country: str) -> Dict[str, Any]:
+        probe = Profile(name="x", rotation_pool=str(pool or ""), rotation_country=str(country or "").strip().upper()[:2])
+        items = self._rotation_pool(probe)
+        return _ok(count=len(items), unchecked=sum(1 for it in self._proxies.all() if not it.get("country")))
+
+    # ------------------------------------------------------------ thumbnails
+    def profile_thumb(self, pid: str) -> Dict[str, Any]:
+        """The last screenshot of the profile window as a data URL."""
+        p = self._profiles.get(pid)
+        if not p or not p.thumb_path.exists():
+            return _ok(src="")
+        try:
+            data = p.thumb_path.read_bytes()
+            at = datetime.fromtimestamp(p.thumb_path.stat().st_mtime).isoformat(timespec="seconds")
+        except OSError:
+            return _ok(src="")
+        return _ok(src="data:image/jpeg;base64," + base64.b64encode(data).decode(), at=at,
+                   url=(p.saved_tabs[-1] if p.saved_tabs else ""))
+
+    # ------------------------------------------------------------ overview (dashboard)
+    def dashboard(self, days: int = 14) -> Dict[str, Any]:
+        days = max(7, min(60, int(days or 14)))
+        today = datetime.now().date()
+        keys = [(today - timedelta(days=days - 1 - i)).isoformat() for i in range(days)]
+        launches = dict.fromkeys(keys, 0)
+        errors = dict.fromkeys(keys, 0)
+        traffic = dict.fromkeys(keys, 0)
+        statuses = self._settings.get("statuses") or []
+        ban_names = {s["name"] for s in statuses if re.search(r"бан|ban|блок|block", s["name"], re.I)}
+        bans = dict.fromkeys(keys, 0)
+        recent_errors: List[Dict[str, Any]] = []
+        profiles = self._profiles.all()
+        first = keys[0]
+        for p in profiles:
+            for e in p.journal(limit=JOURNAL_SCAN):
+                day = (e.get("t") or "")[:10]
+                if day < first:
+                    break  # newest first
+                if day not in launches:
+                    continue
+                kind = e.get("kind")
+                if kind == "launch":
+                    launches[day] += 1
+                elif kind == "error":
+                    errors[day] += 1
+                    if len(recent_errors) < 400:
+                        recent_errors.append({"t": e["t"], "pid": p.id, "name": p.name, "num": p.num, "text": e.get("text", "")})
+                elif kind == "stop" and e.get("bytes"):
+                    traffic[day] += int(e["bytes"])
+                elif kind == "status" and ban_names and any(e.get("text", "").endswith(n) for n in ban_names):
+                    bans[day] += 1
+        recent_errors.sort(key=lambda x: x["t"], reverse=True)
+        week_ago = (today - timedelta(days=7)).isoformat()
+        by_status = [{"name": s["name"], "color": s["color"], "count": sum(1 for p in profiles if p.status == s["name"])}
+                     for s in statuses]
+        none = sum(1 for p in profiles if not p.status)
+        if none:
+            by_status.append({"name": "Без статуса", "color": "", "count": none})
+        proxies = self._proxies.all()
+        kinds: Dict[str, int] = {}
+        countries: Dict[str, int] = {}
+        for it in proxies:
+            if it.get("kind"):
+                kinds[it["kind"]] = kinds.get(it["kind"], 0) + 1
+            if it.get("country"):
+                countries[it["country"]] = countries.get(it["country"], 0) + 1
+        running = [p for p in profiles if self._launcher.is_running(p.id)]
+        top = sorted((p for p in profiles if p.traffic), key=lambda p: -p.traffic)[:5]
+        return _ok(
+            days=keys, launches=[launches[k] for k in keys], errors=[errors[k] for k in keys],
+            traffic=[traffic[k] for k in keys], bans=[bans[k] for k in keys], ban_names=sorted(ban_names),
+            totals={"profiles": len(profiles), "running": len(running),
+                    "new_week": sum(1 for p in profiles if (p.created or "")[:10] > week_ago),
+                    "launches_week": sum(launches[k] for k in keys[-7:]),
+                    "errors_week": sum(errors[k] for k in keys[-7:]), "bans_week": sum(bans[k] for k in keys[-7:]),
+                    "traffic_week": netinfo.fmt_bytes(sum(traffic[k] for k in keys[-7:])),
+                    "traffic_total": netinfo.fmt_bytes(sum(p.traffic for p in profiles)),
+                    "no_proxy": sum(1 for p in profiles if not p.proxy),
+                    "rotating": sum(1 for p in profiles if p.rotation)},
+            by_status=by_status,
+            proxies={"total": len(proxies), "ok": sum(1 for it in proxies if it.get("status") == "ok"),
+                     "error": sum(1 for it in proxies if it.get("status") == "error"),
+                     "unchecked": sum(1 for it in proxies if it.get("status") not in ("ok", "error")),
+                     "kinds": kinds, "countries": sorted(countries.items(), key=lambda x: -x[1])[:8]},
+            top_traffic=[{"pid": p.id, "name": p.name, "num": p.num, "traffic": netinfo.fmt_bytes(p.traffic),
+                          "bytes": p.traffic} for p in top],
+            recent_errors=recent_errors[:8],
+            live=[{"pid": p.id, "name": p.name, "num": p.num, "has_thumb": p.thumb_path.exists()} for p in running][:12],
+            recent=[{"pid": p.id, "name": p.name, "num": p.num, "last_launch": p.last_launch}
+                    for p in sorted((p for p in profiles if p.last_launch and p.thumb_path.exists()),
+                                    key=lambda p: p.last_launch, reverse=True)[:8]])
 
     def _queue_loop(self) -> None:
         while True:

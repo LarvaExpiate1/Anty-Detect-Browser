@@ -16,6 +16,7 @@
       <div><div class="brand-name">RRK Browser</div><div class="brand-sub">rarity antidetect</div></div>
     </div>
     <nav>
+      <a class="nav-item" data-page="dash"><span data-icon="chart"></span>Обзор</a>
       <a class="nav-item active" data-page="profiles"><span data-icon="users"></span>Профили<span class="nav-count" id="cnt-profiles">0</span></a>
       <div class="folders" id="folders"></div>
       <a class="nav-item" data-page="proxies"><span data-icon="globe"></span>Прокси<span class="nav-count" id="cnt-proxies">0</span></a>
@@ -57,6 +58,24 @@
       <button class="icon-btn" id="update-hide" title="Скрыть"><span data-icon="x"></span></button>
     </div>
     <!-- ========== PROFILES ========== -->
+    <section class="page" id="page-dash" hidden>
+      <header class="topbar">
+        <div>
+          <h1>Обзор</h1>
+          <p class="subtitle">Запуски, ошибки, статусы и прокси за последние дни</p>
+        </div>
+        <div class="top-actions">
+          <div class="segmented small" id="dash-range">
+            <button type="button" data-days="7">7 дней</button>
+            <button type="button" data-days="14" class="active">14 дней</button>
+            <button type="button" data-days="30">30 дней</button>
+          </div>
+          <button class="btn btn-ghost" id="dash-refresh"><span data-icon="refresh"></span><span class="lbl">Обновить</span></button>
+        </div>
+      </header>
+      <div class="dash" id="dash"><p class="muted">Загружаю…</p></div>
+    </section>
+
     <section class="page" id="page-profiles">
       <header class="topbar">
         <div>
@@ -174,6 +193,7 @@
       <div class="settings">
         <div class="set-card">
           <h3><span data-icon="play"></span>Запуск профилей</h3>
+          <label class="toggle-row"><div><b>Миниатюры окон</b><small>Раз в полминуты сохранять маленький снимок окна профиля: виден при наведении на значок профиля и в «Обзоре»</small></div><span class="toggle"><input type="checkbox" data-set="thumbnails"><i></i></span></label>
           <label class="toggle-row"><div><b>Проверять прокси перед запуском</b><small>Если прокси не отвечает, профиль не откроется, а в статусе будет ошибка. IP заодно передаётся в браузер, это ускоряет старт</small></div><span class="toggle"><input type="checkbox" data-set="check_proxy_before_launch"><i></i></span></label>
           <label class="toggle-row"><div><b>Автозамена мёртвого прокси</b><small>Если прокси не ответил при запуске, профилю назначится рабочий прокси из списка (сначала свободные)</small></div><span class="toggle"><input type="checkbox" data-set="proxy_autoreplace"><i></i></span></label>
           <label class="field"><span>Одновременно запущено не больше <small class="faint">(0: без ограничения, остальные ждут в очереди)</small></span><input type="number" min="0" max="200" data-set="max_running"></label>
@@ -435,6 +455,19 @@
           <button type="button" class="btn btn-ghost" id="btn-test-proxy"><span data-icon="activity"></span>Проверить соединение</button>
           <div class="proxy-result" id="proxy-result"></div>
         </div>
+        <div class="rot-box" id="rot-box">
+          <h4 class="sub-h">Ротация прокси <small class="faint">(новый прокси из списка при запуске)</small></h4>
+          <div class="row2 tight">
+            <label class="field"><span>Когда менять</span><select id="rot-mode">
+              <option value="">Не менять</option><option value="launch">При каждом запуске</option><option value="hours">Раз в N часов</option></select></label>
+            <label class="field" id="rot-hours-f"><span>Часов</span><input type="number" id="rot-hours" min="1" max="720" value="24"></label>
+          </div>
+          <div class="row2 tight" id="rot-more">
+            <label class="field"><span>Откуда брать</span><select id="rot-pool"></select></label>
+            <label class="field"><span>Страна <small class="faint">(DE, US…; пусто: любая)</small></span><input id="rot-country" maxlength="2" placeholder="любая"></label>
+          </div>
+          <p class="hint" id="rot-hint"></p>
+        </div>
         <div class="info-box"><span data-icon="info"></span><div>Часовой пояс, язык, геолокация и WebRTC-IP автоматически подстраиваются под IP прокси. Отключить это можно на вкладке «Дополнительно».</div></div>
         <div class="ip-extra" id="ip-extra" hidden>
           <h4 class="sub-h">Трафик <small class="faint">(примерно, по заголовкам ответов)</small></h4>
@@ -682,6 +715,10 @@
         <div class="inline"><select id="be-proxy-mode" style="width:190px"><option value="list">по кругу из списка ниже</option><option value="saved">по кругу из сохранённых</option><option value="none">убрать прокси</option></select>
         <select id="be-ptype" style="width:110px"><option value="http">HTTP</option><option value="socks5">SOCKS5</option><option value="socks4">SOCKS4</option></select></div>
         <textarea class="code-area" id="be-proxies" rows="3" placeholder="host:port:user:pass, по одному на строку"></textarea></div></div>
+      <div class="bedit-row"><input type="checkbox" data-be="rotation"><div class="field"><span>Ротация прокси</span>
+        <div class="row2 tight"><select id="be-rot-mode"><option value="">не менять прокси</option><option value="launch">при каждом запуске</option><option value="hours">раз в N часов</option></select>
+        <input type="number" id="be-rot-hours" min="1" max="720" value="24" title="Часов"></div>
+        <div class="row2 tight"><select id="be-rot-pool"></select><input id="be-rot-country" maxlength="2" placeholder="страна: любая"></div></div></div>
       <div class="bedit-row"><input type="checkbox" data-be="color"><div class="field"><span>Цвет метки</span><div class="colors" id="be-colors"></div></div></div>
       <div class="bedit-row"><input type="checkbox" data-be="os"><label class="field"><span>ОС <small class="faint">(сгенерирует новый отпечаток)</small></span><select id="be-os"><option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux</option></select></label></div>
       <div class="bedit-row"><input type="checkbox" data-be="start_url"><label class="field"><span>Стартовая страница</span><input id="be-start_url" placeholder="https://..."></label></div>

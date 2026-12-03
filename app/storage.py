@@ -77,6 +77,11 @@ class Profile:
     sync_rev: int = 0            # revision in the sync storage this copy is based on (0: never synced)
     sync_at: str = ""            # "modified" at the moment of the last sync
     fields: Dict[str, str] = field(default_factory=dict)   # custom fields: {field id: value}
+    rotation: str = ""           # proxy rotation: "" (off) | "launch" (every launch) | "hours"
+    rotation_hours: int = 24
+    rotation_pool: str = ""      # "" = all saved proxies, "src:<id>" = from a proxy source
+    rotation_country: str = ""   # only proxies of this country (2 letters), "" = any
+    rotated_at: str = ""
     created: str = field(default_factory=_now)
 
     # ---- paths ----
@@ -97,12 +102,17 @@ class Profile:
         return self.dir / "cookies_import.json"
 
     @property
+    def thumb_path(self) -> Path:
+        return self.dir / "thumb.jpg"
+
+    @property
     def journal_path(self) -> Path:
         return self.dir / "journal.jsonl"
 
-    def log_event(self, kind: str, text: str) -> None:
-        """Per-profile activity journal (launches, IPs, edits, errors), newest last."""
-        line = json.dumps({"t": _now(), "kind": kind, "text": text[:300]}, ensure_ascii=False)
+    def log_event(self, kind: str, text: str, **extra: Any) -> None:
+        """Per-profile activity journal (launches, IPs, edits, errors), newest last.
+        `extra`: small machine-readable values for statistics (e.g. bytes=...)."""
+        line = json.dumps({"t": _now(), "kind": kind, "text": text[:300], **extra}, ensure_ascii=False)
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
             with open(self.journal_path, "a", encoding="utf-8") as f:
@@ -346,7 +356,7 @@ class ProfileStore:
         data = asdict(profile)
         for k in ("id", "created", "last_ip", "last_country", "saved_tabs", "launches", "last_launch",
                   "login", "password", "totp", "ip_history", "traffic", "traffic_last", "modified",
-                  "sync_rev", "sync_at", "fields", "num"):
+                  "sync_rev", "sync_at", "fields", "num", "rotated_at"):
             data.pop(k)
         data["name"] = profile.name + " (копия)"
         data["pinned"] = False
@@ -523,6 +533,7 @@ class Settings:
         "sync_last": "",
         "custom_fields": [],         # [{id, name, type: text|number|date|url, table: bool}]
         "templates": [],             # [{id, name, data: {profile settings}, created}]
+        "thumbnails": True,          # keep a small screenshot of each profile window
         "language": "ru",         # [{id, name, url, type, every (minutes, 0 = by hand), fetched, count, error}]
         "check_sites": ["https://browserleaks.com/ip", "https://abrahamjuliot.github.io/creepjs/",
                         "https://pixelscan.net/"],

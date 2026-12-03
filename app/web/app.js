@@ -1,6 +1,7 @@
 "use strict";
 /* ---------------------------------------------------------------- icons */
 const ICONS = {
+  chart: '<path d="M3 3v18h18"/><path d="M8 17v-5"/><path d="M13 17V8"/><path d="M18 17v-3"/>',
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
   globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
@@ -152,6 +153,8 @@ function showPage(page) {
   $("#page-extensions").hidden = page !== "extensions";
   $("#page-settings").hidden = page !== "settings";
   $("#page-scenarios").hidden = page !== "scenarios";
+  $("#page-dash").hidden = page !== "dash";
+  if (page === "dash") loadDash();
   if (page === "scenarios") loadScenarios();
   closeMenu();
   if (page === "proxies") loadProxies();
@@ -596,6 +599,7 @@ async function openDrawer(id = null, tab = "main", preset = null) {
   if (!p.proxy) setProxyMode("none");
   else if (S.proxies.some((x) => x.url === p.proxy)) { setProxyMode("saved"); sel.value = p.proxy; }
   else { setProxyMode("new"); $("#proxy-input").value = p.proxy; }
+  fillRotation(p);
   switchTab(tab);
   setOs(p.os);
   $("#drawer-overlay").hidden = false;
@@ -618,14 +622,14 @@ function formData() {
     change_ip_url: S.form.proxyMode === "none" ? "" : f.change_ip_url.value.trim(), color: S.form.color,
     restore_tabs: f.restore_tabs.checked, use_extensions: f.use_extensions.checked, economy: f.economy.checked,
     fp: collectFp(), status: f.status.value, login: f.login.value.trim(), password: f.password.value, totp: f.totp.value.trim(),
-    fields: collectCf(),
+    fields: collectCf(), ...rotationData(),
   };
 }
 async function saveProfile() {
   const f = $("#profile-form");
   const data = formData();
   if (!data.name.trim()) { switchTab("main"); f.name.focus(); toast("Введите название профиля", "err"); return; }
-  if (S.form.proxyMode !== "none" && !data.proxy) { switchTab("proxy"); toast("Укажите прокси", "err"); return; }
+  if (S.form.proxyMode !== "none" && !data.proxy && !data.rotation) { switchTab("proxy"); toast("Укажите прокси", "err"); return; }
   const btn = $("#btn-save");
   btn.disabled = true; const old = btn.innerHTML; btn.innerHTML = `<span class="spinner"></span>Сохраняю…`;
   try {
@@ -1368,6 +1372,7 @@ function openBulkEdit(ids) {
   fillStatusSelect($("#be-status"), "");
   ["#be-folder", "#be-tags", "#be-proxies", "#be-start_url", "#be-notes", "#be-cf-val"].forEach((s) => { $(s).value = ""; });
   $("#be-cf-row").hidden = !S.fields.length;
+  rotPoolOptions($("#be-rot-pool"), ""); $("#be-rot-mode").value = ""; $("#be-rot-country").value = "";
   $("#be-cf").innerHTML = S.fields.map((x) => `<option value="${x.id}" translate="no">${esc(x.name)}</option>`).join("");
   beColor = "";
   renderBeColors();
@@ -1381,6 +1386,7 @@ function renderBedit() {
   $$(".bedit-row").forEach((row) => row.classList.toggle("on", $("[data-be]", row).checked));
   $("#be-proxies").hidden = $("#be-proxy-mode").value !== "list";
   $("#be-ptype").hidden = $("#be-proxy-mode").value !== "list";
+  $("#be-rot-hours").hidden = $("#be-rot-mode").value !== "hours";
 }
 async function doBulkEdit() {
   const on = (k) => $(`[data-be="${k}"]`).checked;
@@ -1400,6 +1406,8 @@ async function doBulkEdit() {
       data.proxies = $("#be-proxies").value; data.proxy_type = $("#be-ptype").value;
     }
   }
+  if (on("rotation")) Object.assign(data, { rotation: $("#be-rot-mode").value, rotation_hours: Number($("#be-rot-hours").value) || 24,
+    rotation_pool: $("#be-rot-pool").value, rotation_country: $("#be-rot-country").value.trim() });
   if (on("color")) data.color = beColor;
   if (on("os")) data.os = $("#be-os").value;
   if (on("start_url")) data.start_url = $("#be-start_url").value.trim();
@@ -1731,6 +1739,7 @@ function bind() {
     renderProfiles();
   });
   bindV10();
+  bindV11();
   $("#btn-stop-all").onclick = async () => { await call("stop_all"); toast("Останавливаю все профили", "info"); };
   $("#btn-data-dir").onclick = () => call("open_data_dir");
   $("#setup-retry").onclick = () => call("retry_setup");
@@ -2041,7 +2050,7 @@ function bind() {
 }
 
 /* ---------------------------------------------------------------- boot */
-const UI_VERSION = "1.0.0";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
+const UI_VERSION = "1.1.0";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
 /* ---------------------------------------------------------------- 1.0: custom fields, templates, table import */
 async function loadMeta() {
   [S.fields, S.templates] = await Promise.all([call("list_custom_fields"), call("list_templates")]);
@@ -2211,6 +2220,192 @@ function bindV10() {
   });
   $("#tbl-ptype").onchange = previewTable;
   $("#btn-import-table").onclick = doImportTable;
+}
+
+/* ---------------------------------------------------------------- 1.1: proxy rotation */
+const T = (s) => s;  // text is translated by i18n.js when it lands in the DOM
+async function rotPoolOptions(sel, value) {
+  if (!S.sources) S.sources = await call("list_proxy_sources");
+  sel.innerHTML = `<option value="">Все сохранённые прокси</option>` +
+    (S.sources || []).map((s) => `<option value="src:${esc(s.id)}" translate="no">${esc(s.name || s.url || s.id)}</option>`).join("");
+  sel.value = value || "";
+  if (sel.value !== (value || "")) sel.value = "";
+}
+async function fillRotation(p) {
+  $("#rot-mode").value = p.rotation || "";
+  $("#rot-hours").value = p.rotation_hours || 24;
+  $("#rot-country").value = p.rotation_country || "";
+  await rotPoolOptions($("#rot-pool"), p.rotation_pool);
+  renderRotation(p);
+}
+function rotationData() {
+  return { rotation: $("#rot-mode").value, rotation_hours: Number($("#rot-hours").value) || 24,
+    rotation_pool: $("#rot-pool").value, rotation_country: $("#rot-country").value.trim() };
+}
+let rotTimer = 0;
+function renderRotation(p) {
+  const mode = $("#rot-mode").value;
+  $("#rot-hours-f").hidden = mode !== "hours";
+  $("#rot-more").hidden = !mode;
+  $("#rot-box").classList.toggle("on", !!mode);
+  if (!mode) { $("#rot-hint").textContent = ""; return; }
+  clearTimeout(rotTimer);
+  rotTimer = setTimeout(async () => {
+    const r = await call("rotation_pool_size", $("#rot-pool").value, $("#rot-country").value);
+    const at = (p && p.rotated_at) ? ` ${T("Последняя смена:")} ${ago(p.rotated_at)}.` : "";
+    $("#rot-hint").innerHTML = r.count
+      ? `${T("Подходящих прокси:")} <b>${r.count}</b>. ${T("Берётся тот, что давно не использовался и не занят запущенными профилями. Нерабочие пропускаются.")}${esc(at)}`
+      : `<span class="warn-text">${T("Подходящих прокси нет: добавьте прокси на странице «Прокси»")}${$("#rot-country").value.trim() ? T(" или проверьте их, чтобы узнать страну") : ""}.</span>`;
+  }, 200);
+}
+
+/* ---------------------------------------------------------------- 1.1: window thumbnails */
+const thumbCache = new Map();
+async function getThumb(pid) {
+  const c = thumbCache.get(pid);
+  if (c && Date.now() - c.at < 15000) return c.r;
+  const r = await call("profile_thumb", pid);
+  thumbCache.set(pid, { at: Date.now(), r });
+  return r;
+}
+let thumbHover = null;
+function hideThumb() { thumbHover = null; $("#thumb-pop")?.remove(); }
+async function showThumb(el, pid) {
+  thumbHover = pid;
+  const r = await getThumb(pid);
+  if (thumbHover !== pid || !r.src) return;
+  $("#thumb-pop")?.remove();
+  const pop = document.createElement("div");
+  pop.id = "thumb-pop"; pop.className = "thumb-pop";
+  pop.innerHTML = `<img src="${r.src}" alt=""><div class="thumb-cap">${r.url ? `<span translate="no">${esc(r.url.replace(/^https?:\/\//, "").slice(0, 60))}</span>` : ""}<span>${esc(ago(r.at))}</span></div>`;
+  document.body.appendChild(pop);
+  const b = el.getBoundingClientRect();
+  const top = Math.min(innerHeight - pop.offsetHeight - 10, Math.max(10, b.top - 20));
+  pop.style.left = `${b.right + 12}px`; pop.style.top = `${top}px`;
+}
+
+/* ---------------------------------------------------------------- 1.1: overview */
+S.dashDays = 14;
+async function loadDash() {
+  const d = await call("dashboard", S.dashDays);
+  if (!d.ok) { $("#dash").innerHTML = `<p class="muted">${esc(d.error || "")}</p>`; return; }
+  S.dash = d;
+  renderDash(d);
+}
+const dayLabel = (iso) => { const [, m, dd] = iso.split("-"); return `${dd}.${m}`; };
+function fmtBytes(n) {
+  if (!n) return "0";
+  const u = ["Б", "КБ", "МБ", "ГБ", "ТБ"]; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return `${n >= 10 || i === 0 ? Math.round(n) : n.toFixed(1)} ${T(u[i])}`;
+}
+function barChart(id, title, days, values, cls, fmt = (v) => String(v), unit = "") {
+  const max = Math.max(...values, 0);
+  const total = values.reduce((a, b) => a + b, 0);
+  const step = days.length > 16 ? Math.ceil(days.length / 8) : days.length > 10 ? 2 : 1;
+  const bars = values.map((v, i) => `<div class="bc-col" data-tip="${esc(dayLabel(days[i]))}: ${esc(fmt(v))}${esc(unit)}">
+      <div class="bc-bar ${cls}" style="height:${max ? Math.max(v ? 3 : 0, (v / max) * 100) : 0}%"></div></div>`).join("");
+  const labels = days.map((d, i) => `<span>${(days.length - 1 - i) % step === 0 ? dayLabel(d) : ""}</span>`).join("");
+  return `<div class="card dash-card" id="${id}">
+    <div class="dash-h"><b>${T(title)}</b><span class="muted small">${T("всего")} ${esc(fmt(total))}${esc(unit)}</span></div>
+    <div class="bc"><div class="bc-max faint">${esc(fmt(max))}</div><div class="bc-grid"></div><div class="bc-bars">${bars}</div></div>
+    <div class="bc-x faint">${labels}</div>
+    <table class="sr-only"><tr><th>${T("День")}</th><th>${T(title)}</th></tr>${days.map((d, i) => `<tr><td>${d}</td><td>${values[i]}</td></tr>`).join("")}</table>
+  </div>`;
+}
+function kpi(label, value, sub = "", page = "", tone = "") {
+  return `<div class="card kpi ${page ? "link" : ""} ${tone}" ${page ? `data-go="${page}"` : ""}><span class="kpi-l">${T(label)}</span><b class="kpi-v">${esc(value)}</b>${sub ? `<span class="kpi-s">${sub}</span>` : ""}</div>`;
+}
+function renderDash(d) {
+  const t = d.totals, px = d.proxies;
+  const maxSt = Math.max(1, ...d.by_status.map((s) => s.count));
+  const proxyBar = px.total ? `<div class="seg-bar">${[["ok", px.ok], ["error", px.error], ["none", px.unchecked]].filter(([, n]) => n)
+      .map(([k, n]) => `<i class="sb-${k}" style="flex:${n}" title="${n}"></i>`).join("")}</div>
+    <div class="legend-row"><span><i class="lg sb-ok"></i>${T("работают")} <b>${px.ok}</b></span><span><i class="lg sb-error"></i>${T("не отвечают")} <b>${px.error}</b></span><span><i class="lg sb-none"></i>${T("не проверены")} <b>${px.unchecked}</b></span></div>` : `<p class="muted small">${T("Прокси пока нет.")}</p>`;
+  const kinds = Object.entries(px.kinds || {});
+  const KIND = { mobile: "мобильные", residential: "резидентные", datacenter: "серверные" };
+  const thumbs = (d.live.length ? d.live : d.recent);
+  $("#dash").innerHTML = `
+  <div class="kpis">
+    ${kpi("Профилей", t.profiles, t.new_week ? `+${t.new_week} ${T("за неделю")}` : "", "profiles")}
+    ${kpi("Запущено сейчас", t.running, t.rotating ? `${T("с ротацией прокси:")} ${t.rotating}` : "")}
+    ${kpi("Запусков за 7 дней", t.launches_week)}
+    ${kpi("Ошибок за 7 дней", t.errors_week, "", "", t.errors_week ? "bad" : "")}
+    ${kpi("Прокси работают", `${px.ok} / ${px.total}`, px.error ? `${px.error} ${T("не отвечают")}` : (t.no_proxy ? `${t.no_proxy} ${T("профилей без прокси")}` : ""), "proxies", px.error ? "warn" : "")}
+    ${kpi("Трафик за 7 дней", t.traffic_week, `${T("всего:")} ${esc(t.traffic_total)}`)}
+  </div>
+  <div class="dash-grid">
+    ${barChart("dc-launch", "Запуски по дням", d.days, d.launches, "acc")}
+    ${barChart("dc-err", "Ошибки по дням", d.days, d.errors, "bad")}
+    ${barChart("dc-traffic", "Трафик по дням", d.days, d.traffic, "acc", fmtBytes)}
+    ${d.ban_names.length ? barChart("dc-ban", "Баны по дням", d.days, d.bans, "bad") :
+      `<div class="card dash-card"><div class="dash-h"><b>${T("Баны по дням")}</b></div><p class="muted small">${T("Добавьте статус со словом «Бан» в Настройках, и здесь будет видно, сколько профилей получили его каждый день.")}</p></div>`}
+  </div>
+  <div class="dash-grid three">
+    <div class="card dash-card"><div class="dash-h"><b>${T("Профили по статусам")}</b></div>
+      <div class="hbars">${d.by_status.map((s) => `<div class="hb-row" data-status="${esc(s.name)}" title="${T("Показать профили")}">
+        <span class="hb-name"><i class="lg" style="background:${s.color || "var(--faint)"}"></i><span translate="no">${esc(T(s.name))}</span></span>
+        <span class="hb-track"><i style="width:${(s.count / maxSt) * 100}%;background:${s.color || "var(--faint)"}"></i></span><b>${s.count}</b></div>`).join("")}</div></div>
+    <div class="card dash-card"><div class="dash-h"><b>${T("Прокси")}</b><button class="mini-link" data-go="proxies">${T("открыть")}</button></div>
+      ${proxyBar}
+      ${kinds.length ? `<div class="chips">${kinds.map(([k, n]) => `<span class="chip">${T(KIND[k] || k)} <b>${n}</b></span>`).join("")}</div>` : ""}
+      ${px.countries.length ? `<div class="chips">${px.countries.map(([c, n]) => `<span class="chip"><span class="cc">${esc(c)}</span> ${n}</span>`).join("")}</div>` : ""}</div>
+    <div class="card dash-card"><div class="dash-h"><b>${T("Больше всего трафика")}</b></div>
+      ${d.top_traffic.length ? `<div class="dash-list">${d.top_traffic.map((p) => `<div class="dl-row" data-open="${p.id || p.pid}"><span class="pnum">#${p.num}</span><span class="grow" translate="no">${esc(p.name)}</span><b>${esc(p.traffic)}</b></div>`).join("")}</div>` : `<p class="muted small">${T("Трафик считается во время работы профилей.")}</p>`}</div>
+  </div>
+  <div class="dash-grid wide">
+    <div class="card dash-card"><div class="dash-h"><b>${T(d.live.length ? "Сейчас открыты" : "Недавно открывались")}</b>${d.live.length ? `<span class="muted small">${T("снимок обновляется раз в полминуты")}</span>` : ""}</div>
+      ${thumbs.length ? `<div class="thumb-grid">${thumbs.map((p) => `<div class="thumb-card" data-open="${p.pid}"><div class="thumb-img" data-thumb="${p.pid}"></div><div class="thumb-name"><span class="pnum">#${p.num}</span><span translate="no">${esc(p.name)}</span></div></div>`).join("")}</div>`
+        : `<p class="muted small">${T("Запустите профили, и здесь появятся снимки их окон.")}</p>`}</div>
+    <div class="card dash-card"><div class="dash-h"><b>${T("Последние ошибки")}</b></div>
+      ${d.recent_errors.length ? `<div class="dash-list">${d.recent_errors.map((e) => `<div class="dl-row err" data-open="${e.pid}" data-tab="journal">${icon("alert")}<div class="grow"><div><span class="pnum">#${e.num}</span> <span translate="no">${esc(e.name)}</span> <span class="faint small">${esc(ago(e.t))}</span></div><div class="small muted">${esc(e.text)}</div></div></div>`).join("")}</div>`
+        : `<p class="muted small">${icon("check")} ${T("Ошибок не было.")}</p>`}</div>
+  </div>`;
+  $$("#dash [data-thumb]").forEach(async (el) => {
+    const r = await getThumb(el.dataset.thumb);
+    if (r.src) el.style.backgroundImage = `url(${r.src})`; else el.classList.add("empty");
+  });
+}
+function dashTip(e) {
+  const col = e.target.closest?.(".bc-col");
+  let tip = $("#chart-tip");
+  if (!col) { if (tip) tip.hidden = true; return; }
+  if (!tip) { tip = document.createElement("div"); tip.id = "chart-tip"; tip.className = "chart-tip"; document.body.appendChild(tip); }
+  tip.textContent = col.dataset.tip; tip.hidden = false;
+  const b = col.getBoundingClientRect();
+  tip.style.left = `${Math.min(innerWidth - tip.offsetWidth - 8, Math.max(8, b.left + b.width / 2 - tip.offsetWidth / 2))}px`;
+  tip.style.top = `${b.top - tip.offsetHeight - 6}px`;
+}
+
+function bindV11() {
+  ["rot-mode", "rot-pool", "rot-country"].forEach((id) => $(`#${id}`).addEventListener(id === "rot-country" ? "input" : "change",
+    () => renderRotation(S.profiles.find((x) => x.id === S.editing))));
+  $("#be-rot-mode").addEventListener("change", renderBedit);
+  $("#dash-refresh").onclick = loadDash;
+  $("#dash-range").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-days]"); if (!b) return;
+    S.dashDays = Number(b.dataset.days); setSeg($("#dash-range"), "days", b.dataset.days); loadDash();
+  });
+  const dash = $("#dash");
+  dash.addEventListener("mousemove", dashTip);
+  dash.addEventListener("mouseleave", () => { const t = $("#chart-tip"); if (t) t.hidden = true; });
+  dash.addEventListener("scroll", () => { const t = $("#chart-tip"); if (t) t.hidden = true; });
+  dash.addEventListener("click", (e) => {
+    const go = e.target.closest("[data-go]");
+    if (go) { showPage(go.dataset.go); return; }
+    const st = e.target.closest("[data-status]");
+    if (st) { showPage("profiles"); $("#search").value = ""; S.search = ""; S.filter = st.dataset.status === "Без статуса" ? "all" : `st:${st.dataset.status}`; renderProfiles(); return; }
+    const op = e.target.closest("[data-open]");
+    if (op) { showPage("profiles"); openDrawer(op.dataset.open, op.dataset.tab || "main"); }
+  });
+  const body = $("#profiles-body");
+  body.addEventListener("mouseover", (e) => {
+    const b = e.target.closest(".os-badge"); if (!b) return;
+    const row = b.closest("tr[data-id]"); if (row && thumbHover !== row.dataset.id) showThumb(b, row.dataset.id);
+  });
+  body.addEventListener("mouseout", (e) => { if (e.target.closest(".os-badge") && !e.relatedTarget?.closest?.(".os-badge")) hideThumb(); });
+  document.addEventListener("scroll", hideThumb, true);
+  setInterval(() => { if (S.page === "dash" && !document.hidden) loadDash(); }, 30000);
 }
 
 async function boot() {

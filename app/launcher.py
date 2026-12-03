@@ -101,6 +101,7 @@ class BrowserSession(threading.Thread):
         self.traffic = 0                      # bytes received this session (by Content-Length, approximate)
         self.sync_leader = None               # sync.Leader while this profile leads a synchronization
         self.sync_follower = None             # sync.Follower while it repeats the leader's actions
+        self.thumbnails = True                # save a small screenshot of the window now and then
 
     def stop(self) -> None:
         self._halt.set()
@@ -242,6 +243,19 @@ class BrowserSession(threading.Thread):
         self.on_status(pid, f"работает · прогрев завершён: {n} сайтов")
         return n
 
+    def _thumb(self, ctx) -> None:
+        """A small JPEG of the last tab for the list and the overview (failures are ignored)."""
+        try:
+            pages = [p for p in ctx.pages if not p.url.startswith(_IGNORED_URLS)] or ctx.pages
+            if not pages:
+                return
+            data = pages[-1].screenshot(type="jpeg", quality=45, scale="css", timeout=4000, animations="disabled")
+            tmp = self.profile.thumb_path.with_suffix(".part")
+            tmp.write_bytes(data)
+            tmp.replace(self.profile.thumb_path)
+        except Exception:  # noqa: BLE001
+            pass
+
     def _fail_pending(self) -> None:
         while True:
             try:
@@ -372,6 +386,10 @@ class BrowserSession(threading.Thread):
                             self.tabs = urls_now
                     if tick % 5 == 0:
                         self._apply_cookies(ctx)
+                    if self.thumbnails and (tick == 12 or tick % 75 == 0):  # ~5 s after start, then every 30 s
+                        self._thumb(ctx)
+                if self._halt.is_set() and self.thumbnails:
+                    self._thumb(ctx)  # stopped from the app: the window is still there
         except Exception as exc:  # noqa: BLE001
             self.error = f"{type(exc).__name__}: {exc}".splitlines()[0][:300]
             if isinstance(exc, ConnectionError):
@@ -421,7 +439,9 @@ class Launcher:
                 return False
             kw.setdefault("replace_proxy", self.replace_proxy)
             kw.setdefault("set_status", self.set_profile_status)
+            thumbs = kw.pop("thumbnails", True)
             s = BrowserSession(profile, self.on_status, self.on_exit, addons, on_ip=self.on_ip, **kw)
+            s.thumbnails = thumbs
             self.sessions[profile.id] = s
             s.start()
             return True
