@@ -408,3 +408,19 @@ select.p-in option { background: var(--surface); }
 .p-grid3 .p-in { flex: 1 1 0; width: 0; min-width: 0; }
 .p-grid3 .p-mini { flex: 1 1 0; min-width: 0; }
 .p-grid3 .p-mini .p-in { width: 100%; }
+
+/* ---- 0.5: bulk create, schedule */
+.days { display: flex; gap: 6px; flex-wrap: wrap; }
+.day { position: relative; cursor: pointer; }
+.day input { position: absolute; opacity: 0; pointer-events: none; }
+.day span { display: inline-grid; place-items: center; min-width: 40px; height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--muted); font-size: 12.5px; font-weight: 600; transition: .15s; }
+.day input:checked + span { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
+.task-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; max-height: 320px; overflow: auto; }
+.task-item { display: flex; align-items: center; gap: 12px; padding: 9px 10px 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+.task-item.off { opacity: .55; }
+.task-item .grow { min-width: 0; flex: 1; }
+.task-item b { display: block; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-item small { display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-time { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 15px; min-width: 48px; }
+#task-ids { width: 100%; min-height: 150px; }
+.segmented button:disabled { opacity: .4; cursor: not-allowed; }

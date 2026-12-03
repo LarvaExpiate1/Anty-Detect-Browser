@@ -32,6 +32,11 @@ const ICONS = {
   code: '<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>',
   file: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5z"/><path d="M14 2v6h6"/><path d="M16 13H8M16 17H8M10 9H8"/>',
   scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  cascade: '<rect x="2" y="2" width="13" height="10" rx="1.5"/><rect x="6" y="7" width="13" height="10" rx="1.5"/><rect x="10" y="12" width="12" height="10" rx="1.5"/>',
+  layers: '<path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/>',
+  flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
   terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
   linux: '<path d="M12 2c-2.2 0-3.6 1.8-3.6 4.4 0 1.5.3 2.3-.6 3.7C6.6 12 5 14 5 16.5c0 .9.2 1.6.5 2.2-.6.3-1.5.6-1.5 1.4 0 1.2 2.4 1.4 3.6 1.9 1 .4 2 0 2.6-.6h3.6c.6.6 1.6 1 2.6.6 1.2-.5 3.6-.7 3.6-1.9 0-.8-.9-1.1-1.5-1.4.3-.6.5-1.3.5-2.2 0-2.5-1.6-4.5-2.8-6.4-.9-1.4-.6-2.2-.6-3.7C15.6 3.8 14.2 2 12 2z" fill="currentColor" stroke="none"/>',
 };
@@ -248,6 +253,14 @@ async function pollState() {
       S.lastBackupMsg = res.backup.message;
       if (!res.backup.busy) { toast(res.backup.message, res.backup.message.startsWith("Ошибка") ? "err" : "ok"); if (S.page === "settings") loadSettings(); }
     }
+    const bk = res.bulk || {};
+    $("#bulk-banner").hidden = !bk.busy;
+    if (bk.busy) $("#bulk-text").textContent = bk.message;
+    if (bk.message && bk.message !== S.lastBulkMsg) {
+      S.lastBulkMsg = bk.message;
+      if (!bk.busy) { toast(bk.message, bk.message.startsWith("Ошибка") ? "err" : "ok"); loadProfiles(); }
+      else if (bk.done && bk.done % 5 === 0) loadProfiles();
+    }
     if (S.page === "settings") { $("#backup-state").textContent = res.backup?.busy ? res.backup.message : ""; $("#backup-now").disabled = !!res.backup?.busy; }
     const st = res.profiles;
     let changed = Object.keys(st).length !== S.profiles.length;
@@ -291,6 +304,7 @@ function openMenu(btn, id) {
     <button data-m="check">${icon("activity")}Проверить прокси</button>
     <button data-m="checkfp">${icon("scan")}Проверить отпечаток</button>
     <button data-m="script">${icon("terminal")}Запустить скрипт…</button>
+    <button data-m="warmup">${icon("flame")}Прогреть cookies</button>
     <button data-m="folder_move">${icon("folder")}В папку…</button>
     ${p.change_ip_url ? `<button data-m="changeip">${icon("shuffle")}Сменить IP</button>` : ""}
     <button data-m="cookies">${icon("cookie")}Cookies: импорт / экспорт</button>
@@ -328,6 +342,11 @@ async function menuAction(action, ids) {
       break;
     }
     case "script": openScripts(ids); break;
+    case "warmup": {
+      const r = await call("warmup_profiles", ids);
+      if (!r.ok) toast(r.error, "err"); else toast(`Прогрев: ${ids.length} ${plural(ids.length, "профиль", "профиля", "профилей")}. Ход виден в статусе`, "info");
+      break;
+    }
     case "folder_move": {
       const cur = ids.length === 1 ? (one?.folder || "") : "";
       const name = await promptBox("В папку", ids.length > 1 ? `Профилей: ${ids.length}. Пустое поле: убрать из папки` : "Пустое поле: убрать из папки", cur);
@@ -382,6 +401,7 @@ function renderBulk() {
        <button class="btn btn-sm btn-ghost" data-bulk="check">${icon("activity")}Прокси</button>
        <button class="btn btn-sm btn-ghost" data-bulk="cookies">${icon("cookie")}Cookies</button>
        <button class="btn btn-sm btn-ghost" data-bulk="script">${icon("terminal")}Скрипт</button>
+       <button class="btn btn-sm btn-ghost" data-bulk="warmup">${icon("flame")}Прогрев</button>
        <button class="btn btn-sm btn-ghost" data-bulk="folder_move">${icon("folder")}В папку</button>
        <button class="btn btn-sm btn-ghost" data-bulk="clone">${icon("copy")}Клонировать</button>
        <button class="btn btn-sm btn-ghost" data-bulk="regen">${icon("refresh")}Отпечаток</button>
@@ -778,6 +798,7 @@ async function loadSettings() {
   $("#pw-old").value = ""; $("#pw-new").value = "";
   $("#btn-lock").hidden = !st.password_set;
   renderBackups(st.backups, st.last_backup);
+  loadTasks();
   renderUpdate(st.update);
 }
 
@@ -858,6 +879,114 @@ async function pickExtensions() {
   loadExtensions();
 }
 
+/* ---------------------------------------------------------------- windows */
+function openWindowsMenu(btn) {
+  const m = $("#row-menu");
+  menuFor = "__windows";
+  m.innerHTML = `<button data-w="grid">${icon("grid")}Сеткой</button><button data-w="cascade">${icon("cascade")}Каскадом</button>`;
+  m.hidden = false;
+  const r = btn.getBoundingClientRect();
+  m.style.left = `${r.left}px`; m.style.top = `${r.bottom + 6}px`;
+}
+async function arrangeWindows(mode) {
+  closeMenu();
+  const r = await call("arrange_windows", mode);
+  if (!r.ok) toast(r.error, "info"); else toast(`Окон разложено: ${r.count}`);
+}
+
+/* ---------------------------------------------------------------- bulk create */
+const bulkForm = { os: "", proxy: "none", ptype: "http" };
+function openBulk() {
+  $("#bulk-template").innerHTML = `<option value="">Без шаблона: параметры по умолчанию</option>` +
+    S.profiles.map((p) => `<option value="${p.id}">${esc(p.name)}${p.folder ? ` · ${esc(p.folder)}` : ""}</option>`).join("");
+  $("#bulk-start").value = S.profiles.length + 1;
+  $("#bulk-folder").value = S.folder || "";
+  $("#bulk-proxies").value = "";
+  Object.assign(bulkForm, { os: "windows", proxy: "none", ptype: "http" });
+  renderBulkForm();
+  $("#bulk-overlay").hidden = false;
+  setTimeout(() => $("#bulk-n").select(), 50);
+}
+function renderBulkForm() {
+  setSeg($("#bulk-os"), "v", bulkForm.os);
+  setSeg($("#bulk-proxy"), "v", bulkForm.proxy);
+  setSeg($("#bulk-ptype"), "v", bulkForm.ptype);
+  $("#bulk-proxy-list").hidden = bulkForm.proxy !== "list";
+  $("[data-v='']", $("#bulk-os")).disabled = !$("#bulk-template").value;
+  if (!$("#bulk-template").value && bulkForm.os === "") { bulkForm.os = "windows"; setSeg($("#bulk-os"), "v", "windows"); }
+}
+async function doBulk() {
+  const data = {
+    count: Number($("#bulk-n").value), prefix: $("#bulk-prefix").value, start: Number($("#bulk-start").value),
+    template_id: $("#bulk-template").value, os: bulkForm.os, folder: $("#bulk-folder").value.trim(), tags: $("#bulk-tags").value,
+    proxies_mode: bulkForm.proxy, proxies_text: $("#bulk-proxies").value, proxy_type: bulkForm.ptype,
+  };
+  const r = await call("bulk_create", data);
+  if (!r.ok) { toast(r.error, "err"); return; }
+  closeOverlays();
+  toast(`Создаю ${data.count} ${plural(data.count, "профиль", "профиля", "профилей")}…`, "info");
+  pollState();
+}
+
+/* ---------------------------------------------------------------- schedule */
+const DAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+const ACTION_NAME = { start: "Запуск", stop: "Остановка", script: "Скрипт", warmup: "Прогрев" };
+let editingTask = null;
+async function loadTasks() {
+  const list = await call("list_tasks");
+  $("#task-list").innerHTML = list.map((t) => {
+    const days = t.days.length === 7 ? "каждый день" : t.days.length === 5 && t.days.every((d) => d < 5) ? "по будням" : t.days.map((d) => DAYS[d]).join(", ");
+    const target = t.target === "all" ? "все профили" : t.target === "folder" ? `папка «${esc(t.folder)}»` : `${t.ids.length} ${plural(t.ids.length, "профиль", "профиля", "профилей")}`;
+    return `<div class="task-item ${t.enabled ? "" : "off"}" data-task="${t.id}">
+      <div class="task-time">${esc(t.time)}</div>
+      <div class="grow"><b>${esc(t.name)}</b><small class="muted">${ACTION_NAME[t.action]}${t.action === "script" ? ` ${esc(t.script)}` : ""} · ${target} · ${days}</small>
+        ${t.last_run ? `<small class="faint">Последний запуск: ${esc(new Date(t.last_run).toLocaleString("ru-RU"))} · ${esc(t.last_result)}</small>` : ""}</div>
+      <span class="toggle" title="${t.enabled ? "Выключить" : "Включить"}"><input type="checkbox" data-ttoggle ${t.enabled ? "checked" : ""}><i></i></span>
+      <button class="icon-btn" data-trun title="Выполнить сейчас">${icon("play")}</button>
+      <button class="icon-btn" data-tedit title="Изменить">${icon("edit")}</button>
+      <button class="icon-btn" data-tdel title="Удалить">${icon("trash")}</button>
+    </div>`;
+  }).join("") || `<p class="muted small">Задач нет</p>`;
+  S.tasks = list;
+}
+async function openTask(t = null) {
+  editingTask = t;
+  $("#task-title").textContent = t ? "Изменить задачу" : "Новая задача";
+  $("#task-name").value = t?.name || "";
+  $("#task-time").value = t?.time || "10:00";
+  const days = new Set(t?.days ?? [0, 1, 2, 3, 4, 5, 6]);
+  $("#task-days").innerHTML = DAYS.map((d, i) => `<label class="day"><input type="checkbox" value="${i}" ${days.has(i) ? "checked" : ""}><span>${d}</span></label>`).join("");
+  $("#task-action").value = t?.action || "start";
+  const scripts = await call("list_scripts");
+  $("#task-script").innerHTML = scripts.map((x) => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join("") || `<option value="">Скриптов нет</option>`;
+  if (t?.script) $("#task-script").value = t.script;
+  $("#task-target").value = t?.target || "all";
+  const folders = [...new Set(S.profiles.map((p) => p.folder).filter(Boolean))].sort();
+  $("#task-folder").innerHTML = folders.map((f) => `<option value="${esc(f)}">${esc(f)}</option>`).join("") || `<option value="">Папок нет</option>`;
+  if (t?.folder) $("#task-folder").value = t.folder;
+  const ids = new Set(t?.ids || []);
+  $("#task-ids").innerHTML = S.profiles.map((p) => `<option value="${p.id}" ${ids.has(p.id) ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+  renderTaskForm();
+  $("#task-overlay").hidden = false;
+}
+function renderTaskForm() {
+  $("#task-script-row").style.visibility = $("#task-action").value === "script" ? "visible" : "hidden";
+  $("#task-folder-row").style.visibility = $("#task-target").value === "folder" ? "visible" : "hidden";
+  $("#task-ids-row").hidden = $("#task-target").value !== "profiles";
+}
+async function saveTask() {
+  const t = {
+    id: editingTask?.id, enabled: editingTask ? editingTask.enabled : true, name: $("#task-name").value, time: $("#task-time").value,
+    days: $$("#task-days input:checked").map((x) => Number(x.value)), action: $("#task-action").value, script: $("#task-script").value,
+    target: $("#task-target").value, folder: $("#task-folder").value, ids: [...$("#task-ids").selectedOptions].map((o) => o.value),
+  };
+  const r = await call("save_task", t);
+  if (!r.ok) { toast(r.error, "err"); return; }
+  toast("Задача сохранена");
+  closeOverlays();
+  loadTasks();
+}
+
 /* ---------------------------------------------------------------- events */
 function bind() {
   $$(".nav-item").forEach((a) => a.addEventListener("click", () => showPage(a.dataset.page)));
@@ -918,6 +1047,7 @@ function bind() {
     filteredProfiles().forEach((p) => (e.target.checked ? S.selected.add(p.id) : S.selected.delete(p.id)));
     renderProfiles();
   });
+  $("#row-menu").addEventListener("click", (e) => { const w = e.target.closest("[data-w]"); if (w) return arrangeWindows(w.dataset.w); });
   $("#row-menu").addEventListener("click", (e) => { const b = e.target.closest("[data-m]"); if (b) { const id = menuFor; closeMenu(); menuAction(b.dataset.m, [id]); } });
   document.addEventListener("click", (e) => { if (!e.target.closest("#row-menu") && !e.target.closest("[data-menu]")) closeMenu(); });
   window.addEventListener("resize", closeMenu);
@@ -936,6 +1066,7 @@ function bind() {
     }
     if (a === "cookies") return openCookies([...S.selected], "import");
     if (a === "script") return openScripts([...S.selected]);
+    if (a === "warmup") return menuAction("warmup", [...S.selected]);
     menuAction(a, [...S.selected]);
   });
 
@@ -973,6 +1104,27 @@ function bind() {
     }
   });
   $("#check-all-px").addEventListener("change", (e) => { S.proxies.forEach((x) => (e.target.checked ? S.selectedPx.add(x.id) : S.selectedPx.delete(x.id))); loadProxies(); });
+
+  // windows / bulk create / schedule
+  $("#btn-windows").onclick = (e) => { e.stopPropagation(); menuFor === "__windows" ? closeMenu() : openWindowsMenu(e.currentTarget); };
+  $("#btn-bulk-new").onclick = openBulk;
+  $("#bulk-go").onclick = doBulk;
+  $("#bulk-template").onchange = () => { if ($("#bulk-template").value) bulkForm.os = ""; renderBulkForm(); };
+  $("#bulk-os").addEventListener("click", (e) => { const b = e.target.closest("[data-v]"); if (b && !b.disabled) { bulkForm.os = b.dataset.v; renderBulkForm(); } });
+  $("#bulk-proxy").addEventListener("click", (e) => { const b = e.target.closest("[data-v]"); if (b) { bulkForm.proxy = b.dataset.v; renderBulkForm(); } });
+  $("#bulk-ptype").addEventListener("click", (e) => { const b = e.target.closest("[data-v]"); if (b) { bulkForm.ptype = b.dataset.v; renderBulkForm(); } });
+  $("#task-add").onclick = () => openTask(null);
+  $("#task-save").onclick = saveTask;
+  $("#task-action").onchange = renderTaskForm;
+  $("#task-target").onchange = renderTaskForm;
+  $("#task-list").addEventListener("click", async (e) => {
+    const it = e.target.closest("[data-task]"); if (!it) return;
+    const t = (S.tasks || []).find((x) => x.id === it.dataset.task); if (!t) return;
+    if (e.target.closest("[data-ttoggle]")) { await call("save_task", { ...t, enabled: e.target.checked }); return loadTasks(); }
+    if (e.target.closest("[data-trun]")) { const r = await call("run_task_now", t.id); toast(`${t.name}: ${r.result || r.error}`, r.ok ? "info" : "err"); return loadTasks(); }
+    if (e.target.closest("[data-tedit]")) return openTask(t);
+    if (e.target.closest("[data-tdel]") && await confirmBox("Удалить задачу?", t.name)) { await call("delete_task", t.id); loadTasks(); }
+  });
 
   // folders (sidebar)
   $("#folders").addEventListener("click", async (e) => {

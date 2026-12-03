@@ -309,6 +309,11 @@ class Settings:
         "password_hash": "",
         "update_check": True,
         "search_engine": "DuckDuckGo",
+        "proxy_autoreplace": False,
+        "warmup_sites": [],          # empty = built-in list (app/warmup.py)
+        "warmup_count": 8,
+        "warmup_per_site": 25,
+        "schedule": [],
         "skipped_version": "",
         "check_sites": ["https://browserleaks.com/ip", "https://abrahamjuliot.github.io/creepjs/",
                         "https://pixelscan.net/"],

@@ -26,6 +26,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
+      - name: Run tests
+        run: |
+          pip install pytest
+          python -m pytest -q tests
+
       - name: Read version
         id: ver
         shell: bash

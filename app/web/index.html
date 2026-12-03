@@ -34,6 +34,7 @@
       <span class="spinner" id="setup-spin"></span><span id="setup-text"></span>
       <button class="btn btn-sm btn-ghost" id="setup-retry" hidden><span data-icon="refresh"></span>Повторить</button>
     </div>
+    <div class="setup-banner" id="bulk-banner" hidden><span class="spinner"></span><span id="bulk-text"></span></div>
     <div class="setup-banner update" id="update-banner" hidden>
       <span data-icon="download"></span><span id="update-text"></span>
       <button class="btn btn-sm btn-ghost" id="update-notes">Что нового</button>
@@ -49,7 +50,9 @@
         </div>
         <div class="top-actions">
           <label class="search"><span data-icon="search"></span><input id="search" placeholder="Поиск по названию, прокси, тегам…"></label>
+          <button class="btn btn-ghost" id="btn-windows" title="Разложить окна запущенных профилей"><span data-icon="grid"></span>Окна</button>
           <button class="btn btn-ghost" id="btn-import-top"><span data-icon="upload"></span>Импорт</button>
+          <button class="btn btn-ghost" id="btn-bulk-new" title="Создать много профилей по шаблону"><span data-icon="layers"></span>Массово</button>
           <button class="btn btn-primary" id="btn-new"><span data-icon="plus"></span>Создать профиль</button>
         </div>
       </header>
@@ -135,6 +138,7 @@
         <div class="set-card">
           <h3><span data-icon="play"></span>Запуск профилей</h3>
           <label class="toggle-row"><div><b>Проверять прокси перед запуском</b><small>Если прокси не отвечает, профиль не откроется, а в статусе будет ошибка. IP заодно передаётся в браузер, это ускоряет старт</small></div><span class="toggle"><input type="checkbox" data-set="check_proxy_before_launch"><i></i></span></label>
+          <label class="toggle-row"><div><b>Автозамена мёртвого прокси</b><small>Если прокси не ответил при запуске, профилю назначится рабочий прокси из списка (сначала свободные)</small></div><span class="toggle"><input type="checkbox" data-set="proxy_autoreplace"><i></i></span></label>
           <label class="field"><span>Поисковик в адресной строке</span><select data-set="search_engine" id="search-engine"></select></label>
           <label class="field"><span>Сайты для «Проверить отпечаток» (по одному на строку)</span><textarea rows="3" data-set="check_sites" data-list></textarea></label>
         </div>
@@ -154,6 +158,24 @@
             <p class="muted">Python-файлы в папке scripts. Внутри функция <code>run(page, context, profile, log)</code>, page и context: объекты Playwright. Запуск из меню профиля, массово или через API.</p>
             <button class="btn btn-ghost btn-sm" id="btn-scripts-dir"><span data-icon="folder"></span>Открыть папку скриптов</button>
           </div>
+        </div>
+
+        <div class="set-card">
+          <h3><span data-icon="flame"></span>Прогрев cookies</h3>
+          <p class="muted">Профиль обходит случайные сайты из списка, скроллит и двигает мышью, чтобы набрать историю и cookies. Запуск: меню профиля, массово или по расписанию.</p>
+          <div class="row2">
+            <label class="field"><span>Сайтов за раз</span><input type="number" min="1" max="50" data-set="warmup_count"></label>
+            <label class="field"><span>Секунд на сайт</span><input type="number" min="5" max="600" data-set="warmup_per_site"></label>
+          </div>
+          <label class="field"><span>Сайты (по одному на строку, пусто: встроенный список)</span><textarea rows="4" data-set="warmup_sites" data-list placeholder="https://www.wikipedia.org&#10;https://www.youtube.com"></textarea></label>
+        </div>
+
+        <div class="set-card">
+          <h3><span data-icon="clock"></span>Расписание</h3>
+          <p class="muted">Задачи выполняются, пока приложение открыто (в том числе заблокированное паролем).</p>
+          <div class="task-list" id="task-list"></div>
+          <button class="btn btn-primary btn-sm" id="task-add"><span data-icon="plus"></span>Добавить задачу</button>
+          <div style="height:12px"></div>
         </div>
 
         <div class="set-card">
@@ -382,6 +404,76 @@
     <div class="drawer-foot">
       <button class="btn btn-ghost" data-close>Отмена</button>
       <button class="btn btn-danger" id="confirm-ok">Удалить</button>
+    </div>
+  </div>
+</div>
+
+<!-- modal: bulk create -->
+<div class="overlay center" id="bulk-overlay" hidden>
+  <div class="modal">
+    <div class="drawer-head"><h2>Массовое создание профилей</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
+    <div class="modal-body">
+      <div class="row2">
+        <label class="field"><span>Сколько</span><input type="number" id="bulk-n" min="1" max="500" value="10"></label>
+        <label class="field grow"><span>Название</span><input id="bulk-prefix" value="Профиль"></label>
+        <label class="field"><span>Нумерация с</span><input type="number" id="bulk-start" min="1"></label>
+      </div>
+      <label class="field"><span>Шаблон: скопировать параметры, отпечаток-настройки, теги и папку из профиля</span><select id="bulk-template"></select></label>
+      <div class="field"><span>Операционная система</span>
+        <div class="segmented small" id="bulk-os">
+          <button type="button" data-v="">Как в шаблоне</button><button type="button" data-v="windows">Windows</button>
+          <button type="button" data-v="macos">macOS</button><button type="button" data-v="linux">Linux</button><button type="button" data-v="mix">Случайно</button>
+        </div>
+      </div>
+      <div class="row2">
+        <label class="field"><span>Папка</span><input id="bulk-folder" list="folder-list" placeholder="Как в шаблоне"></label>
+        <label class="field"><span>Теги</span><input id="bulk-tags" placeholder="через запятую"></label>
+      </div>
+      <div class="field"><span>Прокси</span>
+        <div class="segmented small" id="bulk-proxy">
+          <button type="button" data-v="none">Без прокси / как в шаблоне</button><button type="button" data-v="saved">Из списка по кругу</button><button type="button" data-v="list">Вставить список</button>
+        </div>
+      </div>
+      <div id="bulk-proxy-list" hidden>
+        <div class="segmented small" id="bulk-ptype" style="margin-bottom:8px">
+          <button type="button" data-v="http">HTTP</button><button type="button" data-v="socks5">SOCKS5</button><button type="button" data-v="socks4">SOCKS4</button>
+        </div>
+        <textarea class="code-area" id="bulk-proxies" rows="5" placeholder="host:port:user:pass — по одному на профиль, по кругу если прокси меньше"></textarea>
+      </div>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button class="btn btn-primary" id="bulk-go"><span data-icon="layers"></span>Создать</button>
+    </div>
+  </div>
+</div>
+
+<!-- modal: schedule task -->
+<div class="overlay center" id="task-overlay" hidden>
+  <div class="modal">
+    <div class="drawer-head"><h2 id="task-title">Задача</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
+    <div class="modal-body">
+      <div class="row2">
+        <label class="field grow"><span>Название</span><input id="task-name" placeholder="Необязательно"></label>
+        <label class="field"><span>Время</span><input type="time" id="task-time" value="10:00"></label>
+      </div>
+      <div class="field"><span>Дни недели</span><div class="days" id="task-days"></div></div>
+      <div class="row2">
+        <label class="field"><span>Действие</span><select id="task-action">
+          <option value="start">Запустить</option><option value="warmup">Прогреть cookies</option>
+          <option value="script">Выполнить скрипт</option><option value="stop">Остановить</option></select></label>
+        <label class="field grow" id="task-script-row"><span>Скрипт</span><select id="task-script"></select></label>
+      </div>
+      <div class="row2">
+        <label class="field"><span>Профили</span><select id="task-target">
+          <option value="all">Все</option><option value="folder">Папка</option><option value="profiles">Выбранные</option></select></label>
+        <label class="field grow" id="task-folder-row"><span>Папка</span><select id="task-folder"></select></label>
+      </div>
+      <label class="field" id="task-ids-row"><span>Профили (Ctrl+клик для нескольких)</span><select id="task-ids" multiple size="7"></select></label>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button class="btn btn-primary" id="task-save"><span data-icon="check"></span>Сохранить</button>
     </div>
   </div>
 </div>

@@ -16,6 +16,7 @@ from .storage import SECRET_FIELDS, Profile
 StatusCallback = Callable[[str, str], None]        # (profile_id, status text)
 ExitCallback = Callable[[str, List[str]], None]     # (profile_id, open tab urls)
 IpCallback = Callable[[str, str, str], None]        # (profile_id, exit ip, country)
+ReplaceProxyCallback = Callable[[str, str], str]    # (profile_id, dead proxy url) -> new url or ""
 
 ECONOMY_PREFS = {
     "dom.ipc.processCount": 2,
@@ -73,7 +74,9 @@ class BrowserSession(threading.Thread):
     def __init__(self, profile: Profile, on_status: StatusCallback, on_exit: ExitCallback,
                  addons: Optional[List[str]] = None, *, check_proxy_first: bool = True,
                  on_ip: Optional[IpCallback] = None, headless: bool = False,
-                 script: str = "", extra_urls: Optional[List[str]] = None):
+                 script: str = "", extra_urls: Optional[List[str]] = None,
+                 warmup: Optional[Dict[str, Any]] = None,
+                 replace_proxy: Optional[ReplaceProxyCallback] = None):
         super().__init__(daemon=True, name=f"profile-{profile.id}")
         self.profile = profile
         self.on_status = on_status
@@ -84,6 +87,8 @@ class BrowserSession(threading.Thread):
         self.headless = headless
         self.script = script
         self.extra_urls = list(extra_urls or [])
+        self.warmup = warmup
+        self.replace_proxy = replace_proxy
         self._stop = threading.Event()
         self._commands: "queue.Queue[Tuple[str, Dict[str, Any], Future]]" = queue.Queue()
         self.ready = threading.Event()        # set once the browser window is up
@@ -116,6 +121,8 @@ class BrowserSession(threading.Thread):
             return ctx.cookies()
         if name == "script":
             return self._run_script(ctx, kw["name"])
+        if name == "warmup":
+            return self._run_warmup(ctx, kw)
         raise ValueError(f"Неизвестная команда: {name}")
 
     def _drain(self, ctx) -> None:
@@ -152,6 +159,15 @@ class BrowserSession(threading.Thread):
             self.on_status(pid, f"работает · ошибка скрипта {name}: {exc}"[:200])
             raise
 
+    def _run_warmup(self, ctx, opts: Dict[str, Any]) -> int:
+        from .warmup import run_warmup
+
+        pid = self.profile.id
+        n = run_warmup(ctx, opts.get("sites") or [], lambda t: self.on_status(pid, f"работает · {t}"[:200]),
+                       self._stop, float(opts.get("per_site") or 25), int(opts.get("count") or 8))
+        self.on_status(pid, f"работает · прогрев завершён: {n} сайтов")
+        return n
+
     def _fail_pending(self) -> None:
         while True:
             try:
@@ -181,19 +197,30 @@ class BrowserSession(threading.Thread):
         except Exception:  # noqa: BLE001
             traceback.print_exc()
 
-    def _check_proxy(self, proxy: Optional[ProxyInfo]) -> str:
-        """Fail fast on a dead proxy instead of opening a browser that loads nothing."""
+    def _check_proxy(self, proxy: Optional[ProxyInfo]) -> Tuple[str, Optional[ProxyInfo]]:
+        """Fail fast on a dead proxy instead of opening a browser that loads nothing.
+        With auto-replace on, a dead proxy is swapped for a working one from the saved list."""
         if not proxy or not self.check_proxy_first:
-            return ""
+            return "", proxy
         self.on_status(self.profile.id, "проверка прокси…")
-        try:
-            ip, cc, _tz = check_proxy(proxy, timeout=10)
-        except Exception as exc:  # noqa: BLE001
-            raise ConnectionError(f"прокси не отвечает ({str(exc).splitlines()[0][:150]})") from None
+        tried = 0
+        while True:
+            try:
+                ip, cc, _tz = check_proxy(proxy, timeout=10)
+                break
+            except Exception as exc:  # noqa: BLE001
+                err = f"прокси не отвечает ({str(exc).splitlines()[0][:150]})"
+                new_url = self.replace_proxy(self.profile.id, proxy.url()) if self.replace_proxy and tried < 5 else ""
+                if not new_url or self._stop.is_set():
+                    raise ConnectionError(err) from None
+                tried += 1
+                proxy = parse_proxy(new_url)
+                self.profile.proxy = new_url
+                self.on_status(self.profile.id, f"прокси мёртв, пробую замену {proxy.host}:{proxy.port}…")
         if self.on_ip:
             self.on_ip(self.profile.id, ip, cc)
         self.on_status(self.profile.id, "запуск…")
-        return ip
+        return ip, proxy
 
     def run(self) -> None:
         from .setup import import_camoufox
@@ -206,7 +233,7 @@ class BrowserSession(threading.Thread):
         try:
             self.on_status(self.profile.id, "запуск…")
             proxy = parse_proxy(self.profile.proxy)
-            ip = self._check_proxy(proxy)
+            ip, proxy = self._check_proxy(proxy)
             if not ip and self.profile.geoip and fpconfig.needs_own_geo(fpconfig.normalize(self.profile.fp)):
                 self.on_status(self.profile.id, "определяю IP…")
                 ip = lookup_exit_ip(proxy, timeout=10, attempts=2)
@@ -231,6 +258,11 @@ class BrowserSession(threading.Thread):
                         pass
                 self.on_status(self.profile.id, "работает")
                 self.ready.set()
+                if self.warmup is not None:
+                    try:
+                        self._run_warmup(ctx, self.warmup)
+                    except Exception as exc:  # noqa: BLE001
+                        self.on_status(self.profile.id, f"работает · ошибка прогрева: {exc}"[:200])
                 if self.script:
                     try:
                         self._run_script(ctx, self.script)
@@ -276,10 +308,12 @@ def _title(page) -> str:
 
 
 class Launcher:
-    def __init__(self, on_status: StatusCallback, on_exit: ExitCallback, on_ip: Optional[IpCallback] = None):
+    def __init__(self, on_status: StatusCallback, on_exit: ExitCallback, on_ip: Optional[IpCallback] = None,
+                 replace_proxy: Optional[ReplaceProxyCallback] = None):
         self.on_status = on_status
         self.on_exit = on_exit
         self.on_ip = on_ip
+        self.replace_proxy = replace_proxy
         self.sessions: Dict[str, BrowserSession] = {}
         self._lock = threading.Lock()
 
@@ -295,6 +329,7 @@ class Launcher:
         with self._lock:
             if self.is_running(profile.id):
                 return False
+            kw.setdefault("replace_proxy", self.replace_proxy)
             s = BrowserSession(profile, self.on_status, self.on_exit, addons, on_ip=self.on_ip, **kw)
             self.sessions[profile.id] = s
             s.start()

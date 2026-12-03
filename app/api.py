@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import functools
 import inspect
 import json
@@ -19,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import __version__, backup, cookies, extensions, fpconfig, paths, scripts, secure
+from . import __version__, backup, cookies, extensions, fpconfig, paths, scheduler, scripts, secure, warmup, windows
 from .launcher import Launcher
 from .localapi import LocalApiServer
 from .proxy import check_proxy, parse_proxy
@@ -33,7 +34,8 @@ EDITABLE = {"name", "os", "proxy", "change_ip_url", "start_url", "notes", "tags"
 # settings the UI may change (password, token and bookkeeping have their own methods)
 USER_SETTINGS = {"check_proxy_before_launch": bool, "api_enabled": bool, "api_port": int,
                  "backup_enabled": bool, "backup_keep": int, "backup_with_browser_data": bool,
-                 "update_check": bool, "check_sites": list, "search_engine": str}
+                 "update_check": bool, "check_sites": list, "search_engine": str,
+                 "proxy_autoreplace": bool, "warmup_sites": list, "warmup_count": int, "warmup_per_site": int}
 # callable while the app is locked with a password
 UNLOCKED_METHODS = {"app_info", "unlock", "setup_status", "get_state", "running_count", "shutdown"}
 STATE_KEYS = ("state", "status_text", "running", "last_ip", "last_country", "launches", "last_launch")
@@ -85,7 +87,8 @@ class Api:
         self._proxies = ProxyStore()
         self._status: Dict[str, str] = {}
         self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="check")
-        self._launcher = Launcher(self._on_status, self._on_exit, self._on_ip)
+        self._launcher = Launcher(self._on_status, self._on_exit, self._on_ip, self._replace_proxy)
+        self._bulk_state: Dict[str, Any] = {"busy": False, "done": 0, "total": 0, "message": ""}
         self._setup = BrowserSetup()
         self._setup.search_engine = self._settings.get("search_engine")
         self._setup.start()
@@ -95,6 +98,9 @@ class Api:
         self._backup = backup.AutoBackup(self._settings, self._profiles, self._launcher.running_ids)
         self._backup.start()
         self._backup_state = {"busy": False, "message": ""}
+        self._scheduler = scheduler.Scheduler(lambda: self._settings.get("schedule") or [],
+                                              self._run_task, self._save_task_result)
+        self._scheduler.start()
         self._localapi: Optional[LocalApiServer] = None
         self._restart_localapi()
         try:
@@ -105,6 +111,27 @@ class Api:
     # ------------------------------------------------------------ callbacks
     def _on_status(self, pid: str, st: str) -> None:
         self._status[pid] = st
+
+    def _replace_proxy(self, pid: str, dead_url: str) -> str:
+        """Pre-launch check found the proxy dead: pick a working one from the saved list."""
+        if not self._settings.get("proxy_autoreplace"):
+            return ""
+        with self._lock:
+            items = self._proxies.all()
+            for it in items:
+                if it["url"] == dead_url:
+                    self._proxies.update(it["id"], status="error", error="не ответил при запуске профиля",
+                                         checked=datetime.now().strftime("%H:%M"))
+            used = {p.proxy for p in self._profiles.all() if p.proxy and p.id != pid}
+            free = [it for it in items if it["url"] != dead_url and it.get("status") != "error"]
+            free.sort(key=lambda it: (it["url"] in used, it.get("status") != "ok"))
+            if not free:
+                return ""
+            new = free[0]["url"]
+            if p := self._profiles.get(pid):
+                p.proxy = new
+                self._profiles.save(p)
+            return new
 
     def _on_ip(self, pid: str, ip: str, country: str) -> None:
         with self._lock:
@@ -223,7 +250,7 @@ class Api:
             j = self._profile_json(p)
             out[p.id] = {k: j[k] for k in STATE_KEYS}
         return {"profiles": out, "setup": self._setup.status(), "update": self._updater.status(),
-                "backup": dict(self._backup_state)}
+                "backup": dict(self._backup_state), "bulk": dict(self._bulk_state)}
 
     def fp_defaults(self) -> Dict[str, Any]:
         return dict(fpconfig.DEFAULTS)
@@ -436,7 +463,7 @@ class Api:
 
     # ------------------------------------------------------------ browser
     def launch(self, ids: List[str], script: str = "", urls: Optional[List[str]] = None,
-               headless: bool = False) -> Dict[str, Any]:
+               headless: bool = False, warm: bool = False) -> Dict[str, Any]:
         if not self._setup.ready:
             return _err("Браузер ещё готовится: " + self._setup.message)
         addons = extensions.enabled_dirs(self._settings.get("disabled_extensions"))
@@ -446,7 +473,8 @@ class Api:
             p = self._profiles.get(pid)
             if p and self._launcher.launch(p, addons if p.use_extensions else [],
                                            check_proxy_first=check_first, headless=headless,
-                                           script=script, extra_urls=urls):
+                                           script=script, extra_urls=urls,
+                                           warmup=self._warmup_opts() if warm else None):
                 self._status[pid] = "запуск…"
                 p.launches += 1
                 p.last_launch = datetime.now().isoformat(timespec="seconds")
@@ -514,6 +542,180 @@ class Api:
             if not res.get("ok"):
                 return res
         return _ok(count=len(ids))
+
+    def _warmup_opts(self) -> Dict[str, Any]:
+        return {"sites": self._settings.get("warmup_sites") or warmup.DEFAULT_SITES,
+                "count": self._settings.get("warmup_count"), "per_site": self._settings.get("warmup_per_site")}
+
+    def warmup_profiles(self, ids: List[str]) -> Dict[str, Any]:
+        """Running profiles start warming up now; stopped ones are launched first."""
+        to_launch = []
+        for pid in ids:
+            if self._launcher.is_running(pid):
+                self._command_async(pid, "warmup", **self._warmup_opts())
+            else:
+                to_launch.append(pid)
+        if to_launch:
+            res = self.launch(to_launch, warm=True)
+            if not res.get("ok"):
+                return res
+        return _ok(count=len(ids))
+
+    def arrange_windows(self, mode: str = "grid") -> Dict[str, Any]:
+        try:
+            n = windows.arrange("cascade" if mode == "cascade" else "grid")
+            return _ok(count=n) if n else _err("Нет открытых окон профилей")
+        except Exception as exc:  # noqa: BLE001
+            return _err(str(exc))
+
+    # ------------------------------------------------------------ bulk create from a template
+    def bulk_create(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        if self._bulk_state["busy"]:
+            return _err("Профили уже создаются")
+        try:
+            count = int(data.get("count") or 0)
+        except (TypeError, ValueError):
+            return _err("Количество: нужно число")
+        if not 1 <= count <= 500:
+            return _err("Количество: от 1 до 500")
+        os_choice = data.get("os") or "windows"
+        if os_choice not in OS_CHOICES + ["mix"]:
+            return _err("Неизвестная ОС")
+        base: Dict[str, Any] = {}
+        if tpl := self._profiles.get(data.get("template_id") or ""):
+            base = {k: copy.deepcopy(getattr(tpl, k)) for k in
+                    ("os", "fp", "geoip", "block_webrtc", "block_images", "restore_tabs", "use_extensions",
+                     "economy", "locale", "start_url", "tags", "color", "notes", "folder")}
+        try:
+            extra = self._clean({k: data[k] for k in ("folder", "tags", "start_url", "color") if data.get(k)})
+        except Exception as exc:  # noqa: BLE001
+            return _err(str(exc))
+        base.update(extra)
+        mode = data.get("proxies_mode") or "none"
+        proxies: List[str] = []
+        if mode == "saved":
+            proxies = [it["url"] for it in self._proxies.all() if it.get("status") != "error"]
+            if not proxies:
+                return _err("В списке прокси нет рабочих прокси")
+        elif mode == "list":
+            bad = []
+            for line in str(data.get("proxies_text") or "").splitlines():
+                if line.strip() and not line.strip().startswith("#"):
+                    try:
+                        proxies.append(parse_proxy(line, data.get("proxy_type") or "http").url())
+                    except ValueError:
+                        bad.append(line.strip())
+            if bad:
+                return _err("Не разобраны строки: " + "; ".join(bad[:5]))
+            if not proxies:
+                return _err("Вставьте прокси, по одному на строку")
+        prefix = str(data.get("prefix") or "Профиль").strip()
+        try:
+            start = int(data.get("start") or len(self._profiles.all()) + 1)
+        except (TypeError, ValueError):
+            start = len(self._profiles.all()) + 1
+        self._bulk_state.update(busy=True, done=0, total=count, message=f"Создаю профили: 0/{count}")
+
+        def work():
+            import random
+
+            made = 0
+            try:
+                for i in range(count):
+                    d = copy.deepcopy(base)
+                    d["name"] = f"{prefix} {start + i}"
+                    d["os"] = random.choice(OS_CHOICES) if os_choice == "mix" else (
+                        os_choice if data.get("os") else d.get("os", "windows"))
+                    if proxies:
+                        d["proxy"] = proxies[i % len(proxies)]
+                    fp = fpconfig.normalize(d.get("fp"))
+                    if fp["webgl_info"] == "manual":
+                        try:
+                            fpconfig.check_gpu(fp, d["os"])
+                        except ValueError:
+                            fp["webgl_info"] = "auto"  # the template's GPU does not exist on this OS
+                    d["fp"] = fp
+                    p = self._profiles.create(Profile(**d))
+                    if p.proxy:
+                        self._proxies.add(p.proxy)
+                    made += 1
+                    self._bulk_state.update(done=made, message=f"Создаю профили: {made}/{count}")
+                self._bulk_state["message"] = f"Создано профилей: {made}"
+            except Exception as exc:  # noqa: BLE001
+                traceback.print_exc()
+                self._bulk_state["message"] = f"Ошибка после {made} профилей: {exc}"[:200]
+            finally:
+                self._bulk_state["busy"] = False
+
+        threading.Thread(target=work, daemon=True, name="bulk-create").start()
+        return _ok()
+
+    # ------------------------------------------------------------ schedule
+    def list_tasks(self) -> List[Dict[str, Any]]:
+        return list(self._settings.get("schedule") or [])
+
+    def save_task(self, task: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            t = scheduler.normalize(task or {})
+        except ValueError as exc:
+            return _err(str(exc))
+        with self._lock:
+            tasks = [x for x in self.list_tasks() if x.get("id") != t["id"]]
+            old = next((x for x in self.list_tasks() if x.get("id") == t["id"]), None)
+            if old:
+                t["last_run"], t["last_result"] = old.get("last_run", ""), old.get("last_result", "")
+            tasks.append(t)
+            tasks.sort(key=lambda x: x["time"])
+            self._settings.set("schedule", tasks)
+        return _ok(task=t)
+
+    def delete_task(self, task_id: str) -> Dict[str, Any]:
+        with self._lock:
+            self._settings.set("schedule", [x for x in self.list_tasks() if x.get("id") != task_id])
+        return _ok()
+
+    def run_task_now(self, task_id: str) -> Dict[str, Any]:
+        t = next((x for x in self.list_tasks() if x.get("id") == task_id), None)
+        if not t:
+            return _err("Задача не найдена")
+        result = self._run_task(t)
+        self._save_task_result(task_id, datetime.now().isoformat(timespec="seconds"), result)
+        return _ok(result=result)
+
+    def _task_ids(self, t: Dict[str, Any]) -> List[str]:
+        profiles = self._profiles.all()
+        if t["target"] == "folder":
+            return [p.id for p in profiles if p.folder == t["folder"]]
+        if t["target"] == "profiles":
+            known = {p.id for p in profiles}
+            return [i for i in t["ids"] if i in known]
+        return [p.id for p in profiles]
+
+    def _run_task(self, t: Dict[str, Any]) -> str:
+        """Runs from the scheduler thread even while the app is locked with a password."""
+        ids = self._task_ids(t)
+        if not ids:
+            return "нет профилей"
+        prev = getattr(self._trusted, "ok", False)
+        self._trusted.ok = True
+        try:
+            if t["action"] == "stop":
+                self.stop(ids)
+                return f"остановлено: {len(ids)}"
+            res = {"start": lambda: self.launch(ids),
+                   "script": lambda: self.run_script(ids, t["script"]),
+                   "warmup": lambda: self.warmup_profiles(ids)}[t["action"]]()
+            return f"профилей: {len(ids)}" if res.get("ok") else f"ошибка: {res.get('error')}"
+        finally:
+            self._trusted.ok = prev
+
+    def _save_task_result(self, task_id: str, stamp: str, result: str) -> None:
+        with self._lock:
+            tasks = self.list_tasks()
+            for x in tasks:
+                if x.get("id") == task_id:
+                    x["last_run"], x["last_result"] = stamp, result[:200]
+            self._settings.set("schedule", tasks)
 
     def open_check_sites(self, pid: str) -> Dict[str, Any]:
         urls = [u for u in self._settings.get("check_sites") or [] if u]

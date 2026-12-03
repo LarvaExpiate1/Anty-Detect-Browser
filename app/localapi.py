@@ -14,6 +14,7 @@ or `?token=`). Every endpoint returns JSON: {"ok": true, ...} or {"ok": false, "
     GET  /api/v1/profiles/<id>/cookies          cookies of a running profile (or from disk if stopped)
     POST /api/v1/profiles/<id>/cookies          import cookies: JSON array or Netscape text
     POST /api/v1/profiles/<id>/script           {"name": "x.py", "wait": true}  run a script from the scripts folder
+    POST /api/v1/profiles/<id>/warmup           cookie warm-up (launches the profile if needed)
     GET  /api/v1/scripts                        list scripts
 """
 from __future__ import annotations
@@ -180,6 +181,8 @@ def route(b: Any, method: str, parts: list, query: Dict[str, Any], body: Any) ->
         if action == "cookies" and method == "POST":
             text = body if isinstance(body, str) else json.dumps(body)
             return _result(b.import_cookies([pid], text))
+        if action == "warmup" and method == "POST":
+            return _result(b.warmup_profiles([pid]))
         if action == "script" and method == "POST":
             if opts.get("wait", True):
                 return _result(b._api_command(pid, "script", timeout=None, name=opts.get("name", "")))
