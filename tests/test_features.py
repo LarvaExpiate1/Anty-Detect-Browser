@@ -110,7 +110,7 @@ def test_api_exposes_only_methods():
 
     public = [n for n in dir(Api) if not n.startswith("_")]
     assert public and all(callable(getattr(Api, n)) for n in public)
-    for n in ("get_state", "bulk_create", "save_task", "warmup_profiles", "arrange_windows"):
+    for n in ("get_state", "bulk_create", "save_task", "warmup_profiles", "arrange_windows", "sync_start", "sync_stop"):
         assert n in public
 
 

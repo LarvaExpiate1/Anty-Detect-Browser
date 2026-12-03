@@ -424,3 +424,19 @@ select.p-in option { background: var(--surface); }
 .task-time { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 15px; min-width: 48px; }
 #task-ids { width: 100%; min-height: 150px; }
 .segmented button:disabled { opacity: .4; cursor: not-allowed; }
+
+/* ---- 0.6: synchronizer */
+.check-row { display: flex; align-items: center; gap: 10px; padding: 7px 2px; cursor: pointer; font-size: 13.5px; }
+.check-row input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+.sync-list { display: flex; flex-direction: column; max-height: 220px; overflow: auto; padding: 4px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+.setup-banner.sync { background: var(--green-soft); border-color: rgba(52, 211, 153, .35); color: #c9f5e2; }
+.setup-banner.sync .btn:first-of-type { margin-left: auto; }
+.setup-banner.sync .btn + .btn { margin-left: 0; }
+.setup-banner.sync > span.sync-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); flex: none; animation: syncpulse 1.4s ease-in-out infinite; }
+@keyframes syncpulse { 50% { opacity: .35; } }
+#btn-sync.on { border-color: var(--green); color: var(--green); }
+@media (max-width: 1520px) {
+  .top-actions .btn-ghost .lbl { display: none; }
+  .top-actions .btn-ghost { padding-left: 11px; padding-right: 11px; }
+  .top-actions .btn-ghost .ico { margin: 0; }
+}

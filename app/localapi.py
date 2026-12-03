@@ -16,6 +16,10 @@ or `?token=`). Every endpoint returns JSON: {"ok": true, ...} or {"ok": false, "
     POST /api/v1/profiles/<id>/script           {"name": "x.py", "wait": true}  run a script from the scripts folder
     POST /api/v1/profiles/<id>/warmup           cookie warm-up (launches the profile if needed)
     GET  /api/v1/scripts                        list scripts
+    GET  /api/v1/sync                           synchronizer state
+    POST /api/v1/sync                           {"leader": id, "followers": [ids]}  start (profiles must be running)
+    POST /api/v1/sync/align                     open the leader's tabs in the followers
+    POST /api/v1/sync/stop
 """
 from __future__ import annotations
 
@@ -148,6 +152,15 @@ def route(b: Any, method: str, parts: list, query: Dict[str, Any], body: Any) ->
         return 200, {"ok": True, **b._api_status()}
     if parts == ["scripts"] and method == "GET":
         return 200, {"ok": True, "scripts": b.list_scripts()}
+    if parts[:1] == ["sync"]:
+        if parts == ["sync"] and method == "GET":
+            return 200, {"ok": True, **b._sync_state()}
+        if parts == ["sync"] and method == "POST":
+            return _result(b.sync_start(str(opts.get("leader") or ""), list(opts.get("followers") or [])))
+        if parts == ["sync", "align"] and method == "POST":
+            return _result(b.sync_align())
+        if parts == ["sync", "stop"] and method == "POST":
+            return _result(b.sync_stop())
     if parts == ["profiles"]:
         if method == "GET":
             items = b._api_profiles()

@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import __version__, backup, cookies, extensions, fpconfig, paths, scheduler, scripts, secure, warmup, windows
+from . import __version__, backup, cookies, extensions, fpconfig, paths, scheduler, scripts, secure, sync, warmup, windows
 from .launcher import Launcher
 from .localapi import LocalApiServer
 from .proxy import check_proxy, parse_proxy
@@ -89,6 +89,7 @@ class Api:
         self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="check")
         self._launcher = Launcher(self._on_status, self._on_exit, self._on_ip, self._replace_proxy)
         self._bulk_state: Dict[str, Any] = {"busy": False, "done": 0, "total": 0, "message": ""}
+        self._sync: Dict[str, Any] = {"leader": "", "followers": []}
         self._setup = BrowserSetup()
         self._setup.search_engine = self._settings.get("search_engine")
         self._setup.start()
@@ -250,7 +251,8 @@ class Api:
             j = self._profile_json(p)
             out[p.id] = {k: j[k] for k in STATE_KEYS}
         return {"profiles": out, "setup": self._setup.status(), "update": self._updater.status(),
-                "backup": dict(self._backup_state), "bulk": dict(self._bulk_state)}
+                "backup": dict(self._backup_state), "bulk": dict(self._bulk_state),
+                "sync": self._sync_state()}
 
     def fp_defaults(self) -> Dict[str, Any]:
         return dict(fpconfig.DEFAULTS)
@@ -567,6 +569,69 @@ class Api:
             return _ok(count=n) if n else _err("Нет открытых окон профилей")
         except Exception as exc:  # noqa: BLE001
             return _err(str(exc))
+
+    # ------------------------------------------------------------ synchronizer
+    def _sync_state(self) -> Dict[str, Any]:
+        st = self._sync
+        if not st["leader"]:
+            return {"active": False}
+        if not self._launcher.is_running(st["leader"]):
+            self.sync_stop()
+            return {"active": False, "ended": "Ведущий профиль закрыт: синхронизация остановлена"}
+        alive = [f for f in st["followers"] if self._launcher.is_running(f)]
+        if not alive:
+            self.sync_stop()
+            return {"active": False, "ended": "Все ведомые профили закрыты: синхронизация остановлена"}
+        st["followers"] = alive
+        name = lambda pid: (p.name if (p := self._profiles.get(pid)) else pid)  # noqa: E731
+        return {"active": True, "leader": st["leader"], "leader_name": name(st["leader"]),
+                "followers": alive, "follower_names": [name(f) for f in alive]}
+
+    def sync_start(self, leader: str, followers: List[str], arrange: bool = False) -> Dict[str, Any]:
+        lead = self._launcher.session(leader)
+        if not lead or not lead.ready.is_set():
+            return _err("Ведущий профиль должен быть запущен")
+        sessions = [s for f in dict.fromkeys(followers) if f != leader and (s := self._launcher.session(f))]
+        if not sessions:
+            return _err("Выберите хотя бы один запущенный ведомый профиль")
+        self.sync_stop()
+        for s in sessions:
+            s.sync_follower = sync.Follower(lambda t, pid=s.profile.id: print(f"[{pid}] {t}"))
+
+        def sink(ev: Dict[str, Any]) -> None:  # runs in the leader's thread: only queues, never waits
+            for s in sessions:
+                if s.sync_follower is not None:
+                    s.post("sync_apply", ev=ev)
+
+        lead.sync_leader = sync.Leader(sink)
+        self._sync = {"leader": leader, "followers": [s.profile.id for s in sessions]}
+        self.sync_align()
+        if arrange:
+            try:
+                windows.arrange("grid")
+            except Exception:  # noqa: BLE001  not on Windows
+                pass
+        return _ok(count=len(sessions))
+
+    def sync_align(self) -> Dict[str, Any]:
+        """Open the leader's tabs in every follower (same order, same pages)."""
+        lead = self._launcher.session(self._sync["leader"])
+        if not lead or lead.sync_leader is None:
+            return _err("Синхронизация не запущена")
+        try:
+            tabs = lead.command("tabs", timeout=15)
+        except Exception as exc:  # noqa: BLE001
+            return _err(str(exc))
+        lead.sync_leader.sink({"t": "align", "urls": [t["url"] for t in tabs]})
+        return _ok()
+
+    def sync_stop(self) -> Dict[str, Any]:
+        for pid in [self._sync["leader"], *self._sync["followers"]]:
+            if s := self._launcher.sessions.get(pid):
+                s.sync_leader = None
+                s.sync_follower = None
+        self._sync = {"leader": "", "followers": []}
+        return _ok()
 
     # ------------------------------------------------------------ bulk create from a template
     def bulk_create(self, data: Dict[str, Any]) -> Dict[str, Any]:

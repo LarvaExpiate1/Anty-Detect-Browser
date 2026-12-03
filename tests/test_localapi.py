@@ -60,3 +60,10 @@ def test_server_auth():
         assert _get(port, "status", {"Authorization": "Bearer tok", "Host": "evil.com"})[0] == 403
     finally:
         srv.stop()
+
+
+def test_sync_routes():
+    b = FakeBackend()
+    localapi.route(b, "POST", ["sync"], {}, {"leader": "p1", "followers": ["p2"]})
+    localapi.route(b, "POST", ["sync", "stop"], {}, {})
+    assert b.calls[0] == ("sync_start", ("p1", ["p2"]), {}) and b.calls[1][0] == "sync_stop"

@@ -34,6 +34,11 @@
       <span class="spinner" id="setup-spin"></span><span id="setup-text"></span>
       <button class="btn btn-sm btn-ghost" id="setup-retry" hidden><span data-icon="refresh"></span>Повторить</button>
     </div>
+    <div class="setup-banner sync" id="sync-banner" hidden>
+      <span class="sync-dot"></span><span id="sync-text"></span>
+      <button class="btn btn-sm btn-ghost" id="sync-align" title="Открыть у ведомых те же вкладки, что у ведущего"><span data-icon="refresh"></span>Выровнять вкладки</button>
+      <button class="btn btn-sm btn-danger" id="sync-stop"><span data-icon="stop"></span>Остановить</button>
+    </div>
     <div class="setup-banner" id="bulk-banner" hidden><span class="spinner"></span><span id="bulk-text"></span></div>
     <div class="setup-banner update" id="update-banner" hidden>
       <span data-icon="download"></span><span id="update-text"></span>
@@ -50,9 +55,10 @@
         </div>
         <div class="top-actions">
           <label class="search"><span data-icon="search"></span><input id="search" placeholder="Поиск по названию, прокси, тегам…"></label>
-          <button class="btn btn-ghost" id="btn-windows" title="Разложить окна запущенных профилей"><span data-icon="grid"></span>Окна</button>
-          <button class="btn btn-ghost" id="btn-import-top"><span data-icon="upload"></span>Импорт</button>
-          <button class="btn btn-ghost" id="btn-bulk-new" title="Создать много профилей по шаблону"><span data-icon="layers"></span>Массово</button>
+          <button class="btn btn-ghost" id="btn-sync" title="Повторять действия одного профиля в других"><span data-icon="sync"></span><span class="lbl">Синхронизатор</span></button>
+          <button class="btn btn-ghost" id="btn-windows" title="Разложить окна запущенных профилей"><span data-icon="grid"></span><span class="lbl">Окна</span></button>
+          <button class="btn btn-ghost" id="btn-import-top" title="Импорт профиля из файла"><span data-icon="upload"></span><span class="lbl">Импорт</span></button>
+          <button class="btn btn-ghost" id="btn-bulk-new" title="Создать много профилей по шаблону"><span data-icon="layers"></span><span class="lbl">Массово</span></button>
           <button class="btn btn-primary" id="btn-new"><span data-icon="plus"></span>Создать профиль</button>
         </div>
       </header>
@@ -444,6 +450,25 @@
     <div class="drawer-foot">
       <button class="btn btn-ghost" data-close>Отмена</button>
       <button class="btn btn-primary" id="bulk-go"><span data-icon="layers"></span>Создать</button>
+    </div>
+  </div>
+</div>
+
+<!-- modal: synchronizer -->
+<div class="overlay center" id="sync-overlay" hidden>
+  <div class="modal">
+    <div class="drawer-head"><h2>Синхронизатор</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
+    <div class="modal-body">
+      <p class="muted small" style="margin-top:0">Клики, ввод текста, выбор в списках, клавиши Enter, Tab, Esc и стрелки, прокрутка, переходы
+        из адресной строки и вкладки ведущего профиля повторяются в ведомых. Элемент ищется по месту в странице, поэтому окна
+        могут быть разного размера. Профили должны быть запущены.</p>
+      <label class="field"><span>Ведущий профиль</span><select id="sync-leader"></select></label>
+      <div class="field"><span>Ведомые профили</span><div class="sync-list" id="sync-followers"></div></div>
+      <label class="check-row"><input type="checkbox" id="sync-arrange" checked> Разложить окна сеткой (Windows)</label>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button class="btn btn-primary" id="sync-go"><span data-icon="sync"></span>Начать</button>
     </div>
   </div>
 </div>

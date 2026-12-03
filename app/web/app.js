@@ -32,6 +32,7 @@ const ICONS = {
   code: '<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>',
   file: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5z"/><path d="M14 2v6h6"/><path d="M16 13H8M16 17H8M10 9H8"/>',
   scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/>',
+  sync: '<path d="M21 12a9 9 0 0 0-15-6.7L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 15 6.7l3-2.7"/><path d="M16 16h5v5"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   cascade: '<rect x="2" y="2" width="13" height="10" rx="1.5"/><rect x="6" y="7" width="13" height="10" rx="1.5"/><rect x="10" y="12" width="12" height="10" rx="1.5"/>',
   layers: '<path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/>',
@@ -261,6 +262,7 @@ async function pollState() {
       if (!bk.busy) { toast(bk.message, bk.message.startsWith("Ошибка") ? "err" : "ok"); loadProfiles(); }
       else if (bk.done && bk.done % 5 === 0) loadProfiles();
     }
+    renderSync(res.sync || {});
     if (S.page === "settings") { $("#backup-state").textContent = res.backup?.busy ? res.backup.message : ""; $("#backup-now").disabled = !!res.backup?.busy; }
     const st = res.profiles;
     let changed = Object.keys(st).length !== S.profiles.length;
@@ -928,6 +930,42 @@ async function doBulk() {
   pollState();
 }
 
+/* ---------------------------------------------------------------- synchronizer */
+function renderSync(st) {
+  S.sync = st;
+  $("#sync-banner").hidden = !st.active;
+  $("#btn-sync").classList.toggle("on", !!st.active);
+  if (st.active) {
+    $("#sync-text").innerHTML = `Синхронизация: <b>${esc(st.leader_name)}</b> → ${st.follower_names.map(esc).join(", ")}`;
+    S.lastSyncEnd = "";
+  }
+  if (st.ended && st.ended !== S.lastSyncEnd) { S.lastSyncEnd = st.ended; toast(st.ended, "info"); }
+}
+function openSync() {
+  if (S.sync?.active) { toast("Синхронизация уже идёт: остановите её на полоске сверху", "info"); return; }
+  const running = S.profiles.filter((p) => p.state === "running");
+  if (running.length < 2) { toast("Запустите хотя бы два профиля: ведущий и ведомый", "info"); return; }
+  const sel = [...S.selected].filter((id) => running.some((p) => p.id === id));
+  $("#sync-leader").innerHTML = running.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
+  $("#sync-leader").value = sel[0] || running[0].id;
+  renderSyncFollowers();
+  $("#sync-overlay").hidden = false;
+}
+function renderSyncFollowers() {
+  const lead = $("#sync-leader").value;
+  const running = S.profiles.filter((p) => p.state === "running" && p.id !== lead);
+  $("#sync-followers").innerHTML = running.map((p) =>
+    `<label class="check-row"><input type="checkbox" value="${p.id}" checked> ${esc(p.name)}${p.folder ? ` <span class="faint">· ${esc(p.folder)}</span>` : ""}</label>`).join("");
+}
+async function startSync() {
+  const followers = $$("#sync-followers input:checked").map((x) => x.value);
+  const r = await call("sync_start", $("#sync-leader").value, followers, $("#sync-arrange").checked);
+  if (!r.ok) { toast(r.error, "err"); return; }
+  closeOverlays();
+  toast(`Синхронизация запущена: ${r.count} ${plural(r.count, "ведомый", "ведомых", "ведомых")}. Действуйте в окне ведущего`);
+  pollState();
+}
+
 /* ---------------------------------------------------------------- schedule */
 const DAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const ACTION_NAME = { start: "Запуск", stop: "Остановка", script: "Скрипт", warmup: "Прогрев" };
@@ -1104,6 +1142,13 @@ function bind() {
     }
   });
   $("#check-all-px").addEventListener("change", (e) => { S.proxies.forEach((x) => (e.target.checked ? S.selectedPx.add(x.id) : S.selectedPx.delete(x.id))); loadProxies(); });
+
+  // synchronizer
+  $("#btn-sync").onclick = openSync;
+  $("#sync-leader").onchange = renderSyncFollowers;
+  $("#sync-go").onclick = startSync;
+  $("#sync-stop").onclick = async () => { await call("sync_stop"); toast("Синхронизация остановлена"); pollState(); };
+  $("#sync-align").onclick = async () => { const r = await call("sync_align"); toast(r.ok ? "Вкладки выравниваются" : r.error, r.ok ? "info" : "err"); };
 
   // windows / bulk create / schedule
   $("#btn-windows").onclick = (e) => { e.stopPropagation(); menuFor === "__windows" ? closeMenu() : openWindowsMenu(e.currentTarget); };

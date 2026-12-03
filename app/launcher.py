@@ -94,6 +94,8 @@ class BrowserSession(threading.Thread):
         self.ready = threading.Event()        # set once the browser window is up
         self.error: Optional[str] = None
         self.tabs: List[str] = []
+        self.sync_leader = None               # sync.Leader while this profile leads a synchronization
+        self.sync_follower = None             # sync.Follower while it repeats the leader's actions
 
     def stop(self) -> None:
         self._stop.set()
@@ -106,7 +108,16 @@ class BrowserSession(threading.Thread):
         self._commands.put((cmd, kwargs, fut))
         return fut.result(timeout=timeout)
 
+    def post(self, cmd: str, /, **kwargs: Any) -> None:
+        """Fire-and-forget command (synchronizer events): never blocks the caller."""
+        if self.is_alive():
+            self._commands.put((cmd, kwargs, Future()))
+
     def _do(self, ctx, name: str, kw: Dict[str, Any]) -> Any:
+        if name == "sync_apply":
+            if self.sync_follower is not None:
+                self.sync_follower.apply(ctx, kw["ev"])
+            return None
         if name == "open":
             for url in kw.get("urls") or []:
                 page = ctx.new_page()
@@ -271,12 +282,21 @@ class BrowserSession(threading.Thread):
                 tick = 0
                 while not closed.is_set() and not self._stop.is_set():
                     self._drain(ctx)
+                    leader = self.sync_leader
+                    if leader is not None:
+                        try:
+                            leader.poll(ctx)
+                        except Exception:  # noqa: BLE001
+                            traceback.print_exc()
+                    syncing = leader is not None or self.sync_follower is not None
                     try:
-                        ctx.wait_for_event("close", timeout=400)
+                        ctx.wait_for_event("close", timeout=100 if syncing else 400)
                         break
                     except PWTimeout:
                         pass
                     tick += 1
+                    if syncing and tick % 4:
+                        continue
                     if tick % 2 == 0:
                         urls_now = [p.url for p in ctx.pages if not p.url.startswith(_IGNORED_URLS)]
                         if urls_now:
