@@ -69,7 +69,7 @@ const call = async (name, ...args) => {
 };
 const PLURAL_EN = { "ведомый": ["follower", "followers"], "вкладка": ["tab", "tabs"], "действие": ["action", "actions"], "день": ["day", "days"],
   "запуск": ["launch", "launches"], "минуту": ["minute", "minutes"], "прокси": ["proxy", "proxies"], "профиль": ["profile", "profiles"],
-  "час": ["hour", "hours"], "шаг": ["step", "steps"], "ядро": ["core", "cores"] };
+  "час": ["hour", "hours"], "шаг": ["step", "steps"], "ядро": ["core", "cores"], "строка": ["row", "rows"], "колонка": ["column", "columns"] };
 const plural = (n, a, b, c) => {
   if (window.I18N && I18N.lang === "en" && PLURAL_EN[a]) return PLURAL_EN[a][n === 1 ? 0 : 1];
   const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? a : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? b : c;
@@ -115,6 +115,8 @@ const OS_NAME = { windows: "Windows", macos: "macOS", linux: "Linux" };
 /* ---------------------------------------------------------------- state */
 const S = {
   page: "profiles",
+  fields: [],
+  templates: [],
   profiles: [],
   proxies: [],
   sources: [],
@@ -177,14 +179,23 @@ function filteredProfiles() {
     if (S.filter.startsWith("st:") && (p.status || "") !== S.filter.slice(3)) return false;
     if (S.filter.startsWith("tag:") && !p.tags.includes(S.filter.slice(4))) return false;
     if (!q) return true;
-    if (/^[#№]?\d+$/.test(q)) return String(p.num) === q.replace(/^[#№]/, "");
-    const hay = [p.name, p.notes, p.folder, p.status, p.login, p.proxy_info?.host, p.last_ip, p.last_country, ...p.tags].join(" ").toLowerCase();
+    if (/^[#№]\d+$/.test(q)) return String(p.num) === q.slice(1);
+    if (/^\d+$/.test(q) && String(p.num) === q) return true;
+    const hay = [p.name, p.notes, p.folder, p.status, p.login, p.proxy_info?.host, p.last_ip, p.last_country, ...p.tags,
+      ...Object.values(p.fields || {})].join(" ").toLowerCase();
     return hay.includes(q);
   }).sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     const { key, dir } = S.sort;
     if (!key) return 0;
     const ORDER = { running: 0, starting: 1, queued: 2, checking: 3, error: 4, idle: 5 };
+    if (key.startsWith("f:")) {
+      const fid = key.slice(2), f = S.fields.find((x) => x.id === fid), get = (p) => (p.fields || {})[fid] ?? "";
+      const va = get(a), vb = get(b);
+      if (va === "" || vb === "") return va === vb ? 0 : va === "" ? 1 : -1;  // empty ones last
+      if (f && f.type === "number") return (Number(va) - Number(vb)) * dir;
+      return va.localeCompare(vb, "ru", { numeric: true }) * dir;
+    }
     const val = (p) => key === "state" ? ORDER[p.state] : key === "proxy" ? (p.proxy_info ? `${p.proxy_info.host}` : "\uffff")
       : key === "last_launch" ? (p.last_launch || "") : String(p[key] || "").toLowerCase();
     const va = val(a), vb = val(b);
@@ -244,6 +255,12 @@ function renderProfiles() {
   $("#cnt-running").textContent = S.profiles.filter((p) => p.running).length;
   $("#profiles-empty").hidden = S.profiles.length > 0;
   $("#profiles-table").hidden = S.profiles.length === 0;
+  const tf = S.fields.filter((f) => f.table);
+  $("#profiles-table").classList.toggle("has-cf", tf.length > 0);
+  const head = $("#profiles-table thead tr");
+  $$("th.col-cf", head).forEach((th) => th.remove());
+  const notesTh = $("th.col-notes", head);
+  for (const f of tf) notesTh.insertAdjacentHTML("beforebegin", `<th class="sortable col-cf" data-sort="f:${f.id}" translate="no">${esc(f.name)}</th>`);
   $("#profiles-body").innerHTML = list.map((p) => `
     <tr data-id="${p.id}" class="${S.selected.has(p.id) ? "selected" : ""}">
       <td><label class="check"><input type="checkbox" data-check ${S.selected.has(p.id) ? "checked" : ""}><span></span></label></td>
@@ -257,13 +274,14 @@ function renderProfiles() {
       <td>${statusChip(p)}</td>
       <td>${proxyCell(p)}</td>
       <td class="launch-cell">${p.last_launch ? `${esc(ago(p.last_launch))}<small>${p.launches} ${plural(p.launches, "запуск", "запуска", "запусков")}${p.tabs ? ` · ${p.tabs} ${plural(p.tabs, "вкладка", "вкладки", "вкладок")}` : ""}</small>` : '<span class="faint">ещё не запускался</span>'}</td>
+      ${tf.map((f) => `<td class="col-cf"><div class="cf-cell" translate="no" title="${esc((p.fields || {})[f.id] || "")}">${cfShow(f, (p.fields || {})[f.id])}</div></td>`).join("")}
       <td class="col-notes"><div class="notes-cell" translate="no" title="${esc(p.notes)}">${esc(p.notes) || '<span class="faint">—</span>'}</div></td>
       <td class="actions">
         ${p.running || p.state === "queued" ? `<button class="btn btn-sm btn-stop" data-stop>${icon("stop")}${p.state === "queued" ? "Отмена" : "Стоп"}</button>`
                     : `<button class="btn btn-sm btn-start" data-start>${icon("play")}Запустить</button>`}
         <button class="icon-btn" data-menu title="Ещё">${icon("more")}</button>
       </td>
-    </tr>`).join("") || (S.profiles.length ? `<tr><td colspan="7" class="muted" style="text-align:center;padding:40px">Ничего не найдено</td></tr>` : "");
+    </tr>`).join("") || (S.profiles.length ? `<tr><td colspan="${7 + tf.length}" class="muted" style="text-align:center;padding:40px">Ничего не найдено</td></tr>` : "");
   $$("#profiles-table th[data-sort]").forEach((th) => {
     th.classList.toggle("asc", S.sort.key === th.dataset.sort && S.sort.dir === 1);
     th.classList.toggle("desc", S.sort.key === th.dataset.sort && S.sort.dir === -1);
@@ -353,6 +371,7 @@ function openMenu(btn, id) {
     ${p.change_ip_url ? `<button data-m="changeip">${icon("shuffle")}Сменить IP</button>` : ""}
     <button data-m="cookies">${icon("cookie")}Cookies: импорт / экспорт</button>
     <button data-m="regen">${icon("refresh")}Новый отпечаток</button>
+    <button data-m="template">${icon("layers")}Сохранить как шаблон…</button>
     ${p.tabs ? `<button data-m="cleartabs">${icon("x")}Забыть вкладки (${p.tabs})</button>` : ""}
     <hr>
     <button data-m="export">${icon("archive")}Экспорт профиля в файл</button>
@@ -377,6 +396,14 @@ async function menuAction(action, ids) {
     case "copypass": if (await copyText(one.password)) toast("Пароль скопирован"); break;
     case "totp": copyTotp(ids[0]); break;
     case "bedit": openBulkEdit(ids); break;
+    case "template": {
+      const name = await promptBox("Сохранить как шаблон", "Сохранятся настройки, параметры отпечатка, папка, теги и статус. Аккаунт, прокси и свои поля не сохраняются. Шаблон с таким же названием заменится.", one?.folder || one?.name || "");
+      if (!name) break;
+      const r = await call("template_from_profile", ids[0], name);
+      if (!r.ok) { toast(r.error, "err"); break; }
+      await loadMeta(); toast(r.replaced ? `Шаблон «${name}» обновлён` : `Шаблон «${name}» сохранён`);
+      break;
+    }
     case "start": {
       const r = await call("launch", ids);
       if (!r.ok) { toast(r.error, "info"); break; }
@@ -532,11 +559,16 @@ async function renderFp() {
   card.innerHTML = rows.map(([k, v]) => `<div class="fp-row"><span class="k">${k}</span><span class="v">${esc(v)}</span></div>`).join("");
 }
 
-async function openDrawer(id = null, tab = "main") {
+async function openDrawer(id = null, tab = "main", preset = null) {
   closeMenu();
   S.editing = id;
   const p = S.profiles.find((x) => x.id === id) || { name: "", tags: [], folder: S.folder || "", start_url: "", notes: "", locale: "", geoip: true, block_webrtc: false,
-    block_images: false, os: "windows", proxy: "", change_ip_url: "", color: "", restore_tabs: true, use_extensions: true, economy: false, tabs: 0 };
+    block_images: false, os: "windows", proxy: "", change_ip_url: "", color: "", restore_tabs: true, use_extensions: true, economy: false, tabs: 0, fields: {},
+    ...(preset || {}) };
+  $("#tpl-row").hidden = !!id || !S.templates.length;
+  if (!id) $("#f-template").innerHTML = `<option value="">Без шаблона</option>` + S.templates.map((t) => `<option value="${t.id}" translate="no">${esc(t.name)}</option>`).join("");
+  if (!id && !preset) $("#f-template").value = "";
+  renderCfInputs(p.fields || {});
   if (id && p.running) toast("Профиль запущен: можно менять название, теги и заметку", "info");
   $("#drawer-title").textContent = id ? "Редактирование профиля" : "Новый профиль";
   const f = $("#profile-form");
@@ -577,16 +609,21 @@ function currentProxy() {
   return { proxy: "", proxy_type: "http" };
 }
 
-async function saveProfile() {
+function formData() {
   const f = $("#profile-form");
-  const data = {
+  return {
     name: f.name.value, tags: f.tags.value, folder: f.folder.value.trim(), start_url: f.start_url.value.trim(), notes: f.notes.value,
     locale: f.locale.value.trim(), geoip: f.geoip.checked, block_webrtc: f.block_webrtc.checked,
     block_images: f.block_images.checked, os: S.form.os, ...currentProxy(),
     change_ip_url: S.form.proxyMode === "none" ? "" : f.change_ip_url.value.trim(), color: S.form.color,
     restore_tabs: f.restore_tabs.checked, use_extensions: f.use_extensions.checked, economy: f.economy.checked,
     fp: collectFp(), status: f.status.value, login: f.login.value.trim(), password: f.password.value, totp: f.totp.value.trim(),
+    fields: collectCf(),
   };
+}
+async function saveProfile() {
+  const f = $("#profile-form");
+  const data = formData();
   if (!data.name.trim()) { switchTab("main"); f.name.focus(); toast("Введите название профиля", "err"); return; }
   if (S.form.proxyMode !== "none" && !data.proxy) { switchTab("proxy"); toast("Укажите прокси", "err"); return; }
   const btn = $("#btn-save");
@@ -661,10 +698,15 @@ function importTab(tab) {
   $$("#import-tabs .tab").forEach((t) => t.classList.toggle("active", t.dataset.itab === tab));
   $$("#import-overlay [data-ipane]").forEach((el) => { el.hidden = el.dataset.ipane !== tab; });
   if (tab === "accounts") {
-    $("#acc-template-id").innerHTML = `<option value="">Без шаблона: по умолчанию</option>` + S.profiles.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
+    $("#acc-template-id").innerHTML = tplOptions("Без шаблона: по умолчанию");
     fillStatusSelect($("#acc-status"), "");
     $("#acc-folder").value = S.folder || "";
     previewAccounts();
+  }
+  if (tab === "table") {
+    $("#tbl-template").innerHTML = tplOptions("Без шаблона: по умолчанию");
+    fillStatusSelect($("#tbl-status"), "");
+    $("#tbl-folder").value = S.folder || "";
   }
 }
 async function importProfileFile(file) {
@@ -677,6 +719,7 @@ async function importProfileFile(file) {
   } finally { $("#profile-file").value = ""; }
 }
 function openImport() {
+  resetTableImport();
   importTab("proxies");
   $("#import-text").value = "";
   $("#import-create").checked = S.page === "profiles";
@@ -849,6 +892,8 @@ function fmtSize(b) { return b > 1048576 ? `${(b / 1048576).toFixed(1)} МБ` : 
 
 async function loadSettings() {
   const st = S.settings = await call("get_settings");
+  S.fields = st.custom_fields || []; S.templates = st.templates || [];
+  renderCfEdit(S.fields); renderTplList();
   $("#search-engine").innerHTML = (st.search_engines || []).map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
   $$("[data-set]").forEach((el) => {
     const v = st[el.dataset.set];
@@ -982,8 +1027,7 @@ async function arrangeWindows(mode) {
 /* ---------------------------------------------------------------- bulk create */
 const bulkForm = { os: "", proxy: "none", ptype: "http" };
 function openBulk() {
-  $("#bulk-template").innerHTML = `<option value="">Без шаблона: параметры по умолчанию</option>` +
-    S.profiles.map((p) => `<option value="${p.id}">${esc(p.name)}${p.folder ? ` · ${esc(p.folder)}` : ""}</option>`).join("");
+  $("#bulk-template").innerHTML = tplOptions("Без шаблона: параметры по умолчанию");
   $("#bulk-start").value = S.profiles.length + 1;
   $("#bulk-folder").value = S.folder || "";
   $("#bulk-proxies").value = "";
@@ -1322,7 +1366,9 @@ function openBulkEdit(ids) {
   $("#bedit-title").textContent = `Массовое редактирование: ${ids.length} ${plural(ids.length, "профиль", "профиля", "профилей")}`;
   $$("[data-be]").forEach((x) => { x.checked = false; });
   fillStatusSelect($("#be-status"), "");
-  ["#be-folder", "#be-tags", "#be-proxies", "#be-start_url", "#be-notes"].forEach((s) => { $(s).value = ""; });
+  ["#be-folder", "#be-tags", "#be-proxies", "#be-start_url", "#be-notes", "#be-cf-val"].forEach((s) => { $(s).value = ""; });
+  $("#be-cf-row").hidden = !S.fields.length;
+  $("#be-cf").innerHTML = S.fields.map((x) => `<option value="${x.id}" translate="no">${esc(x.name)}</option>`).join("");
   beColor = "";
   renderBeColors();
   renderBedit();
@@ -1358,6 +1404,7 @@ async function doBulkEdit() {
   if (on("os")) data.os = $("#be-os").value;
   if (on("start_url")) data.start_url = $("#be-start_url").value.trim();
   if (on("notes")) data.notes = $("#be-notes").value;
+  if (on("cf") && $("#be-cf").value) data.fields = { [$("#be-cf").value]: $("#be-cf-val").value.trim() };
   for (const k of ["webrtc", "canvas", "geolocation"]) if (on(k)) fp[k] = $(`#be-${k}`).value;
   for (const k of ["economy", "block_images", "restore_tabs"]) if (on(k)) data[k] = $(`#be-${k}`).checked;
   if (Object.keys(fp).length) data.fp = fp;
@@ -1476,7 +1523,8 @@ async function loadScenarios() {
       </div></div>`).join("");
 }
 function openScenario(scn) {
-  S.scn = JSON.parse(JSON.stringify(scn || { name: "", on_error: "stop", steps: [{ type: "goto", url: "" }] }));
+  S.scn = JSON.parse(JSON.stringify(scn || { name: "", on_error: "stop", human: true, steps: [{ type: "goto", url: "" }] }));
+  $("#scn-human").checked = !!S.scn.human;
   $("#scn-title").textContent = S.scn.id ? "Изменить сценарий" : "Новый сценарий";
   $("#scn-name").value = S.scn.name || "";
   $("#scn-onerror").value = S.scn.on_error || "stop";
@@ -1484,7 +1532,7 @@ function openScenario(scn) {
   $("#scn-overlay").hidden = false;
 }
 async function saveScenario() {
-  S.scn.name = $("#scn-name").value; S.scn.on_error = $("#scn-onerror").value;
+  S.scn.name = $("#scn-name").value; S.scn.on_error = $("#scn-onerror").value; S.scn.human = $("#scn-human").checked;
   const r = await call("save_scenario", S.scn);
   if (!r.ok) { toast(r.error, "err"); return; }
   toast("Сценарий сохранён");
@@ -1676,11 +1724,13 @@ function bind() {
     if (e.target.closest("[data-totp]")) return copyTotp(id);
     if (e.target.closest("[data-pstatus]")) { e.stopPropagation(); return menuFor === "__status" ? closeMenu() : openStatusMenu(e.target.closest("[data-pstatus]"), [id]); }
   });
-  $$("#profiles-table th[data-sort]").forEach((th) => th.addEventListener("click", () => {
+  $("#profiles-table thead").addEventListener("click", (e) => {
+    const th = e.target.closest("th[data-sort]"); if (!th) return;
     const k = th.dataset.sort;
     if (S.sort.key !== k) S.sort = { key: k, dir: 1 }; else if (S.sort.dir === 1) S.sort.dir = -1; else S.sort = { key: "", dir: 1 };
     renderProfiles();
-  }));
+  });
+  bindV10();
   $("#btn-stop-all").onclick = async () => { await call("stop_all"); toast("Останавливаю все профили", "info"); };
   $("#btn-data-dir").onclick = () => call("open_data_dir");
   $("#setup-retry").onclick = () => call("retry_setup");
@@ -1991,7 +2041,178 @@ function bind() {
 }
 
 /* ---------------------------------------------------------------- boot */
-const UI_VERSION = "0.9.2";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
+const UI_VERSION = "1.0.0";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
+/* ---------------------------------------------------------------- 1.0: custom fields, templates, table import */
+async function loadMeta() {
+  [S.fields, S.templates] = await Promise.all([call("list_custom_fields"), call("list_templates")]);
+}
+function cfShow(f, v) {
+  if (v === undefined || v === "") return '<span class="faint">—</span>';
+  if (f.type === "date") { const d = new Date(v + "T00:00:00"); return isNaN(d) ? esc(v) : esc(d.toLocaleDateString()); }
+  if (f.type === "number") { const n = Number(v); return isNaN(n) ? esc(v) : esc(n.toLocaleString(undefined, { maximumFractionDigits: 6 })); }
+  if (f.type === "url") { try { return esc(new URL(v).host); } catch (_) { return esc(v); } }
+  return esc(v);
+}
+const CF_INPUT = { text: "text", number: "text", date: "date", url: "url" };
+function renderCfInputs(values) {
+  const box = $("#cf-box");
+  if (!S.fields.length) {
+    box.innerHTML = `<p class="hint small cf-hint">Нужны колонки вроде «Баланс» или «ID кабинета»? Добавьте свои поля в Настройках.</p>`;
+    return;
+  }
+  box.innerHTML = `<div class="cf-title">Свои поля</div><div class="cf-grid">` + S.fields.map((f) => `
+    <label class="field"><span translate="no">${esc(f.name)}</span><input data-cf="${f.id}" type="${CF_INPUT[f.type] || "text"}"
+      ${f.type === "number" ? 'inputmode="decimal"' : ""} value="${esc(values[f.id] || "")}" placeholder="${f.type === "url" ? "https://" : ""}"></label>`).join("") + `</div>`;
+}
+function collectCf() {
+  const out = {};
+  $$("#cf-box [data-cf]").forEach((i) => { if (i.value.trim()) out[i.dataset.cf] = i.value.trim(); });
+  return out;
+}
+function tplOptions(emptyText) {
+  const tpls = S.templates.map((t) => `<option value="tpl:${t.id}" translate="no">${esc(t.name)}</option>`).join("");
+  const profs = S.profiles.map((p) => `<option value="${p.id}" translate="no">#${p.num} ${esc(p.name)}${p.folder ? ` · ${esc(p.folder)}` : ""}</option>`).join("");
+  return `<option value="">${esc(emptyText)}</option>` + (tpls ? `<optgroup label="Шаблоны">${tpls}</optgroup>` : "")
+    + (profs ? `<optgroup label="Скопировать настройки профиля">${profs}</optgroup>` : "");
+}
+const CF_TYPES = { text: "текст", number: "число", date: "дата", url: "ссылка" };
+function renderCfEdit(list) {
+  S.cfDraft = list.map((f) => ({ ...f }));
+  $("#cf-edit").innerHTML = S.cfDraft.length ? S.cfDraft.map((f, i) => `<div class="cf-row" data-ci="${i}">
+    <input value="${esc(f.name)}" data-cfname maxlength="40" placeholder="Название поля" translate="no">
+    <select data-cftype>${Object.entries(CF_TYPES).map(([k, v]) => `<option value="${k}" ${k === f.type ? "selected" : ""}>${v}</option>`).join("")}</select>
+    <label class="check-row small" title="Показывать колонкой в списке профилей"><input type="checkbox" data-cftable ${f.table ? "checked" : ""}> в таблице</label>
+    <button class="icon-btn" data-cfdel title="Удалить поле">${icon("trash")}</button></div>`).join("")
+    : `<p class="muted small">Полей пока нет.</p>`;
+}
+function readCfDraft() {
+  $$("#cf-edit [data-ci]").forEach((row) => {
+    const f = S.cfDraft[Number(row.dataset.ci)];
+    f.name = $("[data-cfname]", row).value; f.type = $("[data-cftype]", row).value; f.table = $("[data-cftable]", row).checked;
+  });
+}
+function renderTplList() {
+  const OSN = { windows: "Windows", macos: "macOS", linux: "Linux" };
+  $("#tpl-list").innerHTML = S.templates.length ? S.templates.map((t) => {
+    const d = t.data || {}, bits = [OSN[d.os] || "", d.folder ? `папка ${d.folder}` : "", d.status || "", (d.tags || []).length ? "# " + d.tags.join(", ") : ""].filter(Boolean);
+    return `<div class="tpl-item" data-tpl="${t.id}"><span class="tpl-ico">${icon("layers")}</span><div class="grow"><b translate="no">${esc(t.name)}</b>
+      <div class="small muted" translate="no">${esc(bits.join(" · ")) || "настройки по умолчанию"}</div></div>
+      <button class="btn btn-ghost btn-sm" data-tpluse>${icon("plus")}Профиль</button>
+      <button class="icon-btn" data-tpldel title="Удалить шаблон">${icon("trash")}</button></div>`;
+  }).join("") : `<p class="muted small">Шаблонов пока нет.</p>`;
+}
+function applyTemplate(tid) {
+  const t = S.templates.find((x) => x.id === tid);
+  const name = $("#profile-form").name.value;
+  openDrawer(null, "main", t ? { ...JSON.parse(JSON.stringify(t.data)), name } : { name });
+  $("#f-template").value = tid;
+}
+async function saveAsTemplate() {
+  const f = $("#profile-form");
+  const cur = S.templates.find((t) => t.id === $("#f-template").value);
+  const name = await promptBox("Сохранить как шаблон", "Сохранятся настройки, параметры отпечатка, папка, теги и статус. Аккаунт, прокси и свои поля не сохраняются. Шаблон с таким же названием заменится.",
+    cur ? cur.name : (f.folder.value.trim() || f.name.value.trim()));
+  if (!name) return;
+  const r = await call("save_template", name, formData());
+  if (!r.ok) { toast(r.error, "err"); return; }
+  await loadMeta();
+  toast(r.replaced ? `Шаблон «${name}» обновлён` : `Шаблон «${name}» сохранён`);
+}
+
+// ---- import from a table or another antidetect
+async function loadTable(file) {
+  if (!file) return;
+  const r = await call("table_load", file.name, await readFile(file, false));
+  $("#table-file").value = ""; $("#table-file2").value = "";
+  if (!r.ok) { toast(r.error, "err"); return; }
+  S.table = r;
+  $("#table-drop").hidden = true; $("#table-box").hidden = false;
+  $("#table-name").textContent = r.name;
+  $("#table-count").textContent = `${r.count} ${plural(r.count, "строка", "строки", "строк")}, ${r.headers.length} ${plural(r.headers.length, "колонка", "колонки", "колонок")}`;
+  renderTableMap();
+  previewTable();
+}
+function renderTableMap() {
+  const t = S.table, fields = S.fields.map((f) => f.name);
+  const opts = (h) => {
+    const cur = t.mapping[h] || "";
+    const own = fields.map((n) => `<option value="field:${esc(n)}" ${cur === "field:" + n ? "selected" : ""}>Поле: ${esc(n)}</option>`).join("");
+    const isNew = cur.startsWith("field:") && !fields.includes(cur.slice(6));
+    return `<option value="">— пропустить —</option>`
+      + Object.entries(t.targets).map(([k, v]) => `<option value="${k}" ${cur === k ? "selected" : ""}>${esc(v)}</option>`).join("")
+      + `<optgroup label="Свои поля">${own}<option value="field:${esc(h)}" ${isNew ? "selected" : ""}>Новое поле «${esc(h)}»</option></optgroup>`;
+  };
+  $("#table-map").innerHTML = `<div class="map-head"><span>Колонка в файле</span><span>Пример</span><span>Куда</span></div>` + t.headers.map((h, i) => `
+    <div class="map-row ${t.mapping[h] ? "on" : ""}" data-mi="${i}"><b translate="no" title="${esc(h)}">${esc(h)}</b>
+      <span class="muted ellipsis" translate="no" title="${esc(t.samples[h] || "")}">${esc(t.samples[h] || "—")}</span>
+      <select data-map>${opts(h)}</select></div>`).join("");
+}
+async function previewTable() {
+  if (!S.table) return;
+  const r = await call("table_preview", S.table.mapping, $("#tbl-ptype").value);
+  const box = $("#table-preview");
+  if (!r.ok) { box.innerHTML = `<span class="err-text">${esc(r.error)}</span>`; $("#btn-import-table").disabled = true; return; }
+  $("#btn-import-table").disabled = !r.count;
+  const OSN = { windows: "Windows", macos: "macOS", linux: "Linux" };
+  box.innerHTML = `<div><b>Будет создано профилей: ${r.count}</b>${r.bad ? ` · <span class="err-text">пропущено строк: ${r.bad}</span>` : ""}
+      ${r.unnamed ? ` · <span class="muted">без названия: ${r.unnamed} (получат «Профиль N»)</span>` : ""}</div>
+    ${r.errors.length ? `<div class="small err-text">${r.errors.map(esc).join("<br>")}</div>` : ""}
+    ${r.sample.length ? `<table class="mini-table"><tr><th>Название</th><th>Логин</th><th>Прокси</th><th>ОС</th><th>Папка</th><th></th></tr>${r.sample.map((x) => `<tr translate="no">
+      <td>${esc(x.name || "—")}</td><td>${esc(x.login || "—")}</td><td>${esc((x.proxy || "—").replace(/\/\/[^@]*@/, "//"))}</td><td>${esc(OSN[x.os] || "—")}</td>
+      <td>${esc(x.folder || "—")}</td><td class="muted">${[x.cookies ? "cookies" : "", x.fields ? `полей: ${x.fields}` : ""].filter(Boolean).join(", ")}</td></tr>`).join("")}</table>` : ""}`;
+}
+async function doImportTable() {
+  const btn = $("#btn-import-table"); btn.disabled = true;
+  try {
+    const r = await call("table_import", { mapping: S.table.mapping, proxy_type: $("#tbl-ptype").value, template_id: $("#tbl-template").value,
+      os: $("#tbl-os").value, folder: $("#tbl-folder").value.trim(), status: $("#tbl-status").value });
+    if (!r.ok) { toast(r.error, "err"); return; }
+    toast(`Создаю профили: ${r.count}${r.bad ? `, пропущено строк: ${r.bad}` : ""}`, "info");
+    S.table = null; closeOverlays(); showPage("profiles");
+    await loadMeta();
+  } finally { btn.disabled = false; }
+}
+function resetTableImport() {
+  S.table = null; $("#table-drop").hidden = false; $("#table-box").hidden = true; $("#btn-import-table").disabled = true;
+}
+
+function bindV10() {
+  $("#f-template").onchange = (e) => applyTemplate(e.target.value);
+  $("#btn-save-tpl").onclick = saveAsTemplate;
+  $("#cf-add").onclick = () => { readCfDraft(); S.cfDraft.push({ name: "", type: "text", table: true }); renderCfEdit(S.cfDraft); $$("#cf-edit [data-cfname]").at(-1).focus(); };
+  $("#cf-edit").addEventListener("click", (e) => {
+    const row = e.target.closest("[data-ci]"); if (!row || !e.target.closest("[data-cfdel]")) return;
+    readCfDraft(); S.cfDraft.splice(Number(row.dataset.ci), 1); renderCfEdit(S.cfDraft);
+  });
+  $("#cf-save").onclick = async () => {
+    readCfDraft();
+    const r = await call("save_custom_fields", S.cfDraft);
+    if (!r.ok) { toast(r.error, "err"); return; }
+    S.fields = r.fields; renderCfEdit(S.fields); toast("Поля сохранены"); renderProfiles();
+  };
+  $("#tpl-list").addEventListener("click", async (e) => {
+    const it = e.target.closest("[data-tpl]"); if (!it) return;
+    const t = S.templates.find((x) => x.id === it.dataset.tpl);
+    if (e.target.closest("[data-tpluse]")) { showPage("profiles"); openDrawer(null, "main", JSON.parse(JSON.stringify(t.data))); $("#f-template").value = t.id; }
+    if (e.target.closest("[data-tpldel]") && await confirmBox("Удалить шаблон?", `Шаблон «${t.name}» будет удалён. Профили, созданные из него, не изменятся.`)) {
+      await call("delete_template", t.id); await loadMeta(); renderTplList();
+    }
+  });
+  $("#table-file").addEventListener("change", (e) => loadTable(e.target.files[0]));
+  $("#table-file2").addEventListener("change", (e) => loadTable(e.target.files[0]));
+  $("#table-map").addEventListener("change", (e) => {
+    const sel = e.target.closest("[data-map]"); if (!sel) return;
+    const h = S.table.headers[Number(sel.closest("[data-mi]").dataset.mi)];
+    if (sel.value && !sel.value.startsWith("field:")) {  // one column per target
+      for (const k of Object.keys(S.table.mapping)) if (k !== h && S.table.mapping[k] === sel.value) S.table.mapping[k] = "";
+    }
+    S.table.mapping[h] = sel.value;
+    renderTableMap(); previewTable();
+  });
+  $("#tbl-ptype").onchange = previewTable;
+  $("#btn-import-table").onclick = doImportTable;
+}
+
 async function boot() {
   api = window.pywebview.api;
   const info = await call("app_info");
@@ -2015,6 +2236,7 @@ async function bootUnlocked() {
   S.booted = true;
   S.fpDefaults = await call("fp_defaults");
   if (!S.statuses.length) S.statuses = (await call("get_settings")).statuses || [];
+  await loadMeta();
   renderSetup(await call("setup_status"));
   call("get_settings").then((st) => { $("#btn-lock").hidden = !st.password_set; renderUpdate(st.update); });
   await loadProfiles();

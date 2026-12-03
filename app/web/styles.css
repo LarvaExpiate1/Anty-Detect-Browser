@@ -608,3 +608,42 @@ td .small .ico { width: 12px; height: 12px; vertical-align: -2px; margin-right: 
 .pnum { font-size: 11px; font-weight: 600; color: var(--faint, #6b7287); margin-right: 6px; font-variant-numeric: tabular-nums; }
 .pxe-port { width: 130px; flex: none; }
 #pxe-paste.bad { border-color: var(--red); }
+
+/* ---------------------------------------------------------------- 1.0: custom fields, templates, table import */
+.col-cf { max-width: 150px; }
+.cf-cell { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 1640px) { #profiles-table.has-cf .col-notes { display: none; } }
+@media (max-width: 1360px) { #profiles-table .col-cf:nth-of-type(n+8) { display: none; } }
+.cf-box { margin-top: 6px; }
+.cf-title { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 6px 0 10px; }
+.cf-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+.cf-hint { margin: 4px 0 0; }
+.cf-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.cf-row input[data-cfname] { flex: 1; min-width: 0; }
+.cf-row select { width: 110px; }
+.cf-row .check-row { white-space: nowrap; }
+.row2.tight { gap: 8px; }
+.row2.tight select { flex: 0 0 40%; }
+.tpl-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; margin-bottom: 8px; }
+.tpl-ico { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+.tpl-item .grow { min-width: 0; }
+.drawer-foot .grow { flex: 1; }
+.table-file-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.map-grid { border: 1px solid var(--border); border-radius: 12px; max-height: 280px; overflow: auto; margin-bottom: 12px; }
+.import-modal { width: 700px; }
+.map-head, .map-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) 210px; gap: 12px; align-items: center; padding: 6px 12px; }
+.map-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-head { position: sticky; top: 0; background: var(--surface-2); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); z-index: 1; }
+.map-row { border-top: 1px solid var(--border); }
+.map-row b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.map-row:not(.on) b { color: var(--muted); }
+.map-row.on select { border-color: var(--accent); }
+.map-row select, .cf-row input, .cf-row select, .row2.tight select, .row2.tight input { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; font-size: 13px; outline: none; }
+.cf-row input, .cf-row select { padding: 8px 10px; }
+.cf-row select { width: 110px; }
+.map-row select option, .cf-row select option, .row2.tight select option { background: var(--surface); }
+.table-preview { margin-bottom: 12px; display: grid; gap: 6px; }
+.mini-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.mini-table th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 6px; }
+.mini-table td { padding: 4px 6px; border-top: 1px solid var(--border); max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.human-row { margin: 4px 0 10px; }

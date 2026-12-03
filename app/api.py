@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import (__version__, backup, cloudsync, cookies, extensions, fpconfig, netinfo, paths, scenarios, scheduler, scripts,
+from . import (__version__, backup, cloudsync, cookies, extensions, fpconfig, importer, netinfo, paths, scenarios, scheduler, scripts,
                secure, sync, telegram, totp, warmup, windows)
 from .launcher import Launcher
 from .localapi import LocalApiServer
@@ -32,13 +32,17 @@ from .updater import Updater
 
 EDITABLE = {"name", "os", "proxy", "change_ip_url", "start_url", "notes", "tags", "color", "pinned",
             "locale", "geoip", "block_webrtc", "block_images", "restore_tabs", "use_extensions", "economy",
-            "folder", "fp", "status", "login", "password", "totp"}
+            "folder", "fp", "status", "login", "password", "totp", "fields"}
 FIELD_NAMES = {"name": "название", "os": "ОС", "proxy": "прокси", "change_ip_url": "ссылка смены IP",
                "start_url": "стартовая страница", "notes": "заметка", "tags": "теги", "color": "цвет",
                "pinned": "закрепление", "locale": "язык", "geoip": "гео по IP", "block_webrtc": "WebRTC",
                "block_images": "картинки", "restore_tabs": "восстановление вкладок", "use_extensions": "расширения",
                "economy": "экономия памяти", "folder": "папка", "fp": "параметры отпечатка", "status": "статус",
-               "login": "логин", "password": "пароль", "totp": "ключ 2FA"}
+               "login": "логин", "password": "пароль", "totp": "ключ 2FA", "fields": "свои поля"}
+# what a profile template keeps (not the account, the proxy, custom field values or the history)
+TEMPLATE_KEYS = ("os", "fp", "geoip", "block_webrtc", "block_images", "restore_tabs", "use_extensions", "economy",
+                 "locale", "start_url", "tags", "color", "folder", "status", "notes")
+FIELD_TYPES = ("text", "number", "date", "url")
 # settings the UI may change (password, token and bookkeeping have their own methods)
 USER_SETTINGS = {"check_proxy_before_launch": bool, "api_enabled": bool, "api_port": int,
                  "backup_enabled": bool, "backup_keep": int, "backup_with_browser_data": bool,
@@ -47,6 +51,8 @@ USER_SETTINGS = {"check_proxy_before_launch": bool, "api_enabled": bool, "api_po
                  "trash_days": int, "max_running": int, "theme": str, "sync_delay_max": int, "language": str}
 # callable while the app is locked with a password
 UNLOCKED_METHODS = {"app_info", "unlock", "setup_status", "get_state", "running_count", "shutdown"}
+# fields a running profile may change
+LIVE_EDIT = {"name", "notes", "tags", "color", "pinned", "fields", "status", "folder"}
 STATE_KEYS = ("state", "status_text", "running", "last_ip", "last_country", "launches", "last_launch")
 
 
@@ -108,6 +114,7 @@ class Api:
         self._queue: List[Tuple[str, Dict[str, Any]]] = []   # launches waiting for a free slot
         self._rec: Dict[str, Any] = {}                          # macro recording: pid, events
         self._fpreports: Dict[str, Dict[str, Any]] = {}         # fingerprint self-check results by profile
+        self._table: Optional[Dict[str, Any]] = None                # file loaded for the table import
         self._launcher.set_profile_status = lambda pid, st: self._apply_status([pid], st)
         try:
             ProfileStore.purge_trash(int(self._settings.get("trash_days") or 7))
@@ -411,6 +418,8 @@ class Api:
                 d[k] = str(d[k] or "").strip() if k != "password" else str(d[k] or "")
         if d.get("totp") and not totp.valid(d["totp"]):
             raise ValueError("Ключ 2FA: нужен base32 (буквы A-Z и цифры 2-7) или ссылка otpauth://")
+        if "fields" in d:
+            d["fields"] = self._clean_fields(d["fields"])
         if d.get("status") and d["status"] not in {s["name"] for s in self._settings.get("statuses")}:
             d["status"] = ""
         if "color" in d and d["color"] not in COLORS:
@@ -426,6 +435,11 @@ class Api:
     def create_profile(self, data: Dict[str, Any]) -> Dict[str, Any]:
         try:
             d = self._clean(data)
+            if data.get("template"):
+                tpl = self._find_template(str(data["template"]))
+                if not tpl:
+                    return _err(f"Шаблон «{data['template']}» не найден")
+                d = {**self._clean(copy.deepcopy(tpl["data"])), **d}
             if not d.get("name"):
                 return _err("Введите название профиля")
             fpconfig.check_gpu(fpconfig.normalize(d.get("fp")), d.get("os") or "windows")
@@ -444,9 +458,9 @@ class Api:
                     return _err("Профиль не найден")
                 d = self._clean(data)
                 running = self._launcher.is_running(pid)
-                if running and set(d) - {"name", "notes", "tags", "color", "pinned"}:
+                if running and set(d) - LIVE_EDIT:
                     if any((fpconfig.normalize(p.fp) if k == "fp" else getattr(p, k)) != v for k, v in d.items()
-                           if k not in {"name", "notes", "tags", "color", "pinned"}):
+                           if k not in LIVE_EDIT):
                         return _err("Профиль запущен: остановите его, чтобы менять прокси и отпечаток")
                 if "name" in d and not d["name"]:
                     return _err("Введите название профиля")
@@ -594,6 +608,10 @@ class Api:
                                                        "restore_tabs", "use_extensions", "economy") if k in data})
             tags = self._clean({"tags": data["tags"]})["tags"] if "tags" in data else None
             fp_patch = {k: v for k, v in (data.get("fp") or {}).items() if k in fpconfig.DEFAULTS}
+            raw_fields = data.get("fields") or {}
+            fields_patch = self._clean_fields({k: v for k, v in raw_fields.items() if str(v or "").strip()})
+            fields_patch.update({k: "" for k, v in raw_fields.items() if not str(v or "").strip()
+                                 and k in self._field_map()})
             if fp_patch:
                 fpconfig.normalize(fp_patch)
         except Exception as exc:  # noqa: BLE001
@@ -614,7 +632,10 @@ class Api:
                                    [t for t in p.tags if t not in tags] if mode == "remove" else tags)
                 if fp_patch:
                     upd["fp"] = {**fpconfig.normalize(p.fp), **fp_patch}
-                if running and set(upd) - {"folder", "status", "color", "notes", "tags"}:
+                if fields_patch:
+                    merged = {**p.fields, **fields_patch}
+                    upd["fields"] = {k: v for k, v in merged.items() if v}
+                if running and set(upd) - LIVE_EDIT:
                     skipped.append(p.name)
                     continue
                 if not upd:
@@ -922,6 +943,7 @@ class Api:
         scn = scenarios.get(sid)
         if not scn:
             return _err("Сценарий не найден")
+        scn = {**scn, "field_names": {f["id"]: f["name"] for f in self.list_custom_fields()}}
         to_launch = []
         for pid in ids:
             self._log(pid, "script", f"Сценарий {scn['name']}")
@@ -1052,11 +1074,7 @@ class Api:
         os_choice = data.get("os") or "windows"
         if os_choice not in OS_CHOICES + ["mix"]:
             return _err("Неизвестная ОС")
-        base: Dict[str, Any] = {}
-        if tpl := self._profiles.get(data.get("template_id") or ""):
-            base = {k: copy.deepcopy(getattr(tpl, k)) for k in
-                    ("os", "fp", "geoip", "block_webrtc", "block_images", "restore_tabs", "use_extensions",
-                     "economy", "locale", "start_url", "tags", "color", "notes", "folder")}
+        base = self._template_base(data.get("template_id") or "")
         try:
             extra = self._clean({k: data[k] for k in ("folder", "tags", "start_url", "color") if data.get(k)})
         except Exception as exc:  # noqa: BLE001
@@ -1180,11 +1198,8 @@ class Api:
             return _err("Нет ни одной подходящей строки" + (f": {res['errors'][0]}" if res["errors"] else ""))
         if len(res["rows"]) > 1000:
             return _err("Не больше 1000 аккаунтов за раз")
-        base: Dict[str, Any] = {}
-        if tpl := self._profiles.get(data.get("template_id") or ""):
-            base = {k: copy.deepcopy(getattr(tpl, k)) for k in
-                    ("os", "fp", "geoip", "block_webrtc", "block_images", "restore_tabs", "use_extensions",
-                     "economy", "locale", "start_url", "tags", "color", "folder")}
+        base = self._template_base(data.get("template_id") or "")
+        base.pop("notes", None)
         try:
             base.update(self._clean({k: data[k] for k in ("folder", "tags", "status", "start_url") if data.get(k)}))
         except Exception as exc:  # noqa: BLE001
@@ -1198,6 +1213,202 @@ class Api:
         os_choice = data.get("os") or ""
         self._bulk_make(base, rows, os_choice or "windows", bool(os_choice))
         return _ok(count=len(rows), bad=res["bad"])
+
+    # ------------------------------------------------------------ custom fields
+    def _field_map(self) -> Dict[str, Dict[str, Any]]:
+        return {f["id"]: f for f in self._settings.get("custom_fields") or []}
+
+    def _clean_fields(self, values: Any) -> Dict[str, str]:
+        """{field id: value} -> only known fields, values checked by the field type, empty ones dropped."""
+        known = self._field_map()
+        out: Dict[str, str] = {}
+        for fid, v in (values or {}).items() if isinstance(values, dict) else []:
+            f = known.get(fid)
+            v = str(v if v is not None else "").strip()[:500]
+            if not f or not v:
+                continue
+            if f["type"] == "number":
+                n = v.replace(" ", "").replace("\u00a0", "").replace(",", ".")
+                try:
+                    float(n)
+                except ValueError:
+                    raise ValueError(f"Поле «{f['name']}»: нужно число") from None
+                v = n
+            elif f["type"] == "date":
+                m = re.fullmatch(r"(\d{1,2})[./](\d{1,2})[./](\d{4})", v)
+                if m:
+                    v = f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v[:10]):
+                    raise ValueError(f"Поле «{f['name']}»: нужна дата, например 2026-12-31")
+                v = v[:10]
+            elif f["type"] == "url" and "://" not in v:
+                v = "https://" + v
+            out[fid] = v
+        return out
+
+    def list_custom_fields(self) -> List[Dict[str, Any]]:
+        return list(self._settings.get("custom_fields") or [])
+
+    def save_custom_fields(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:
+        out: List[Dict[str, Any]] = []
+        names = set()
+        for it in items or []:
+            name = str(it.get("name") or "").strip()[:40]
+            if not name:
+                continue
+            if name.lower() in names:
+                return _err(f"Поле «{name}» указано дважды")
+            names.add(name.lower())
+            fid = str(it.get("id") or "")
+            out.append({"id": fid if re.fullmatch(r"[0-9a-f]{6,12}", fid) else uuid_hex()[:8], "name": name,
+                        "type": it.get("type") if it.get("type") in FIELD_TYPES else "text",
+                        "table": bool(it.get("table", True))})
+        if len(out) > 30:
+            return _err("Не больше 30 полей")
+        self._settings.set("custom_fields", out)
+        return _ok(fields=out)
+
+    def _fields_by_name(self, names: List[str]) -> Dict[str, str]:
+        """Field ids for names (case-insensitive); missing text fields are created (import)."""
+        fields = self.list_custom_fields()
+        by = {f["name"].lower(): f["id"] for f in fields}
+        new = [n for n in dict.fromkeys(names) if n.strip() and n.strip().lower()[:40] not in by]
+        if new:
+            res = self.save_custom_fields(fields + [{"name": n.strip(), "type": "text", "table": True} for n in new])
+            if not res["ok"]:
+                raise ValueError(res["error"])
+            by = {f["name"].lower(): f["id"] for f in res["fields"]}
+        return {n: by[n.strip().lower()[:40]] for n in names if n.strip()}
+
+    # ------------------------------------------------------------ profile templates
+    def list_templates(self) -> List[Dict[str, Any]]:
+        return list(self._settings.get("templates") or [])
+
+    def _find_template(self, key: str) -> Optional[Dict[str, Any]]:
+        key = (key or "").removeprefix("tpl:")
+        return next((t for t in self.list_templates() if t["id"] == key or t["name"].lower() == key.lower()), None)
+
+    def save_template(self, name: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Save profile settings (the editor form, without the account and the proxy) as a template.
+        A template with the same name is replaced."""
+        name = str(name or "").strip()[:60]
+        if not name:
+            return _err("Введите название шаблона")
+        try:
+            d = self._clean({k: v for k, v in (data or {}).items() if k in TEMPLATE_KEYS})
+        except Exception as exc:  # noqa: BLE001
+            return _err(str(exc))
+        tpls = self.list_templates()
+        old = next((t for t in tpls if t["name"].lower() == name.lower()), None)
+        if not old and len(tpls) >= 100:
+            return _err("Не больше 100 шаблонов")
+        tpl = {"id": old["id"] if old else uuid_hex(), "name": name, "data": d,
+               "created": datetime.now().isoformat(timespec="seconds")}
+        self._settings.set("templates", [t for t in tpls if t is not old] + [tpl])
+        return _ok(template=tpl, replaced=bool(old))
+
+    def template_from_profile(self, pid: str, name: str) -> Dict[str, Any]:
+        p = self._profiles.get(pid)
+        if not p:
+            return _err("Профиль не найден")
+        return self.save_template(name, {k: copy.deepcopy(getattr(p, k)) for k in TEMPLATE_KEYS})
+
+    def delete_template(self, tid: str) -> Dict[str, Any]:
+        self._settings.set("templates", [t for t in self.list_templates() if t["id"] != tid])
+        return _ok()
+
+    def _template_base(self, key: str) -> Dict[str, Any]:
+        """Settings to start new profiles from: a saved template ("tpl:<id>") or an existing profile's id."""
+        if not key:
+            return {}
+        if key.startswith("tpl:"):
+            tpl = self._find_template(key)
+            return copy.deepcopy(tpl["data"]) if tpl else {}
+        p = self._profiles.get(key)
+        if not p:
+            return {}
+        base = {k: copy.deepcopy(getattr(p, k)) for k in TEMPLATE_KEYS}
+        base.pop("status", None)  # an account's own state
+        return base
+
+    # ------------------------------------------------------------ import from tables / other antidetects
+    def table_load(self, filename: str, b64: str) -> Dict[str, Any]:
+        try:
+            rows = importer.read_table(filename, base64.b64decode(b64))
+        except Exception as exc:  # noqa: BLE001
+            return _err(f"Не удалось прочитать файл: {str(exc)[:200]}")
+        heads = importer.headers_of(rows)
+        mapping = importer.guess_mapping(heads)
+        fields = {f["name"].lower(): f["name"] for f in self.list_custom_fields()}
+        for h in heads:  # columns named like an existing custom field go there
+            if not mapping[h] and h.strip().lower() in fields:
+                mapping[h] = "field:" + fields[h.strip().lower()]
+        self._table = {"name": filename, "rows": rows}
+        samples = {h: next((str(r.get(h)) for r in rows if r.get(h)), "")[:80] for h in heads}
+        return _ok(name=filename, count=len(rows), headers=heads, mapping=mapping, samples=samples,
+                   targets=importer.TARGETS)
+
+    def table_preview(self, mapping: Dict[str, str], default_type: str = "http") -> Dict[str, Any]:
+        if not self._table:
+            return _err("Сначала выберите файл")
+        good, errors = importer.convert(self._table["rows"], mapping or {}, default_type)
+        keys = ("name", "login", "proxy", "os", "folder", "status")
+        return _ok(count=len(good), bad=len(errors), errors=errors[:10],
+                   unnamed=sum(1 for r in good if not r.get("name")),
+                   sample=[{k: r.get(k, "") for k in keys} | {"cookies": bool(r.get("cookies")),
+                                                               "fields": len(r.get("fields") or {})}
+                           for r in good[:5]])
+
+    def table_import(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        if self._bulk_state["busy"]:
+            return _err("Профили уже создаются")
+        if not self._table:
+            return _err("Сначала выберите файл")
+        good, errors = importer.convert(self._table["rows"], data.get("mapping") or {},
+                                        data.get("proxy_type") or "http")
+        if not good:
+            return _err("Нет ни одной подходящей строки" + (f": {errors[0]}" if errors else ""))
+        try:
+            ids = self._fields_by_name([n for r in good for n in (r.get("fields") or {})])
+            base = self._template_base(data.get("template_id") or "")
+            base.update(self._clean({k: data[k] for k in ("folder", "status", "tags") if data.get(k)}))
+            # unknown statuses from the other browser become statuses here
+            statuses = list(self._settings.get("statuses") or [])
+            have = {s["name"].lower() for s in statuses}
+            for r in good:
+                st = str(r.get("status") or "").strip()[:30]
+                if st and st.lower() not in have and len(statuses) < 30:
+                    statuses.append({"name": st, "color": "#8b93a7"})
+                    have.add(st.lower())
+            self._settings.set("statuses", statuses)
+            prefix = str(data.get("prefix") or "Профиль").strip()
+            rows = []
+            for i, r in enumerate(good, 1):
+                cookie_text = r.pop("cookies", "")
+                if r.get("fields"):
+                    r["fields"] = {ids[n]: v for n, v in r["fields"].items() if n in ids}
+                try:
+                    row = self._clean(r)
+                except ValueError as exc:
+                    errors.append(f"«{r.get('name') or i}»: {exc}")
+                    continue
+                for k in ("status", "folder"):
+                    if not row.get(k):
+                        row.pop(k, None)  # keep the default from the dialog
+                if base.get("tags") and row.get("tags"):
+                    row["tags"] = list(dict.fromkeys(base["tags"] + row["tags"]))
+                row["name"] = row.get("name") or f"{prefix} {i}"
+                if cookie_text:
+                    row["cookies"] = cookie_text
+                rows.append(row)
+        except Exception as exc:  # noqa: BLE001
+            return _err(str(exc))
+        if not rows:
+            return _err("Нет ни одной подходящей строки" + (f": {errors[0]}" if errors else ""))
+        os_choice = data.get("os") or ""
+        self._bulk_make(base, rows, os_choice or "windows", bool(os_choice))
+        self._table = None
+        return _ok(count=len(rows), bad=len(errors), errors=errors[:10])
 
     # ------------------------------------------------------------ schedule
     def list_tasks(self) -> List[Dict[str, Any]]:
@@ -1870,7 +2081,8 @@ class Api:
                 "search_engines": list(SEARCH_ENGINES), "statuses": self._settings.get("statuses"),
                 "trash": ProfileStore.list_trash(), "telegram": self.tg_status(),
                 "master_encrypt": bool(self._settings.get("master_encrypt")), "master_supported": secure.master_supported(),
-                "cloud": self.cloud_settings()}
+                "cloud": self.cloud_settings(), "custom_fields": self.list_custom_fields(),
+                "templates": self.list_templates()}
 
     def set_settings(self, data: Dict[str, Any]) -> Dict[str, Any]:
         clean: Dict[str, Any] = {}

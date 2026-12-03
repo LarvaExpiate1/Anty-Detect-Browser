@@ -2,7 +2,8 @@
 (or recorded from what you do in a profile window), run in the profile's own thread.
 
 Blocks are written flat, like in Dolphin / AdsPower:  repeat 3 ... end,  if_exists ... else ... end.
-Text fields understand variables {login} {password} {totp} {name} {i} {random} and spintax {a|b|c}.
+Text fields understand variables {login} {password} {totp} {name} {i} {random} {field:Name}
+and spintax {a|b|c}. With "human" on, the mouse, typing and scrolling look like a person (human.py).
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
 
-from . import paths, totp
+from . import human, paths, totp
 from .sync import spin
 
 STEP_TYPES: Dict[str, List[str]] = {   # type -> fields
@@ -42,7 +43,7 @@ STEP_TYPES: Dict[str, List[str]] = {   # type -> fields
     "close": [],
 }
 BLOCK_OPEN = ("if_exists", "repeat")
-_VAR = re.compile(r"\{(login|password|totp|name|i|random|random:\d+)\}")
+_VAR = re.compile(r"\{(login|password|totp|name|i|random|random:\d+|field:[^{}|]+)\}")
 
 
 class ScenarioError(Exception):
@@ -77,6 +78,7 @@ def normalize(scn: Dict[str, Any]) -> Dict[str, Any]:
         steps.append(clean)
     out = {"id": str(scn.get("id") or uuid.uuid4().hex[:10]), "name": str(scn.get("name") or "").strip()[:80] or "Сценарий",
            "on_error": "skip" if scn.get("on_error") == "skip" else "stop", "steps": steps,
+           "human": bool(scn.get("human", False)),
            "updated": datetime.now().isoformat(timespec="seconds")}
     build(out["steps"])  # checks that blocks are closed
     return out
@@ -146,7 +148,8 @@ def build(steps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 # ---------------------------------------------------------------- running
 class Runner:
     def __init__(self, ctx, profile: Dict[str, Any], log: Callable[[str], None], stop: threading.Event,
-                 set_status: Optional[Callable[[str], None]] = None, on_error: str = "stop"):
+                 set_status: Optional[Callable[[str], None]] = None, on_error: str = "stop",
+                 human_mode: bool = False):
         self.ctx, self.profile, self.log, self.stop = ctx, profile, log, stop
         self.set_status = set_status or (lambda _s: None)
         self.on_error = on_error
@@ -154,6 +157,17 @@ class Runner:
         self.seed = uuid.uuid4().hex
         self.i = 0
         self.closed = False
+        self.human = human.Driver(self.page) if human_mode else None
+
+    @property
+    def page(self):
+        return self._page
+
+    @page.setter
+    def page(self, value) -> None:
+        self._page = value
+        if getattr(self, "human", None):
+            self.human.page = value
 
     # text with variables and spintax
     def text(self, s: str) -> str:
@@ -162,6 +176,9 @@ class Runner:
             if k == "totp":
                 secret = self.profile.get("totp_secret") or ""
                 return totp.code(secret)[0] if secret else ""
+            if k.startswith("field:"):  # custom field by its name: {field:Баланс}
+                fields = {n.lower(): v for n, v in (self.profile.get("fields") or {}).items()}
+                return str(fields.get(k[6:].strip().lower(), ""))
             if k == "i":
                 return str(self.i)
             if k.startswith("random"):
@@ -199,6 +216,9 @@ class Runner:
         return loc
 
     def _human_click(self, loc) -> None:
+        if self.human:
+            self.human.click(loc)
+            return
         loc.scroll_into_view_if_needed(timeout=5000)
         box = loc.bounding_box()
         if not box:
@@ -211,6 +231,8 @@ class Runner:
 
     def _node(self, st: Dict[str, Any]) -> int:
         t, p = st["type"], self.page
+        if self.human and t not in ("else", "end", "wait", "log", "set_status", "repeat", "if_exists"):
+            self.human.think()
         if t == "goto":
             p.goto(self.text(st["url"]), wait_until="domcontentloaded", timeout=60000)
         elif t == "click":
@@ -219,8 +241,15 @@ class Runner:
             loc = self._locator(st["selector"])
             self._human_click(loc)
             if st.get("clear", True):
-                loc.fill("")
-            p.keyboard.type(self.text(st["text"]), delay=random.randint(45, 110))
+                if self.human:  # select all and type over it, like a person
+                    p.keyboard.press("Control+A")
+                    p.keyboard.press("Backspace")
+                else:
+                    loc.fill("")
+            if self.human:
+                self.human.type(self.text(st["text"]))
+            else:
+                p.keyboard.type(self.text(st["text"]), delay=random.randint(45, 110))
         elif t == "press":
             p.keyboard.press(st["key"])
         elif t == "select":
@@ -232,6 +261,8 @@ class Runner:
                 p.wait_for_timeout(min(500, max(1, (end - time.monotonic()) * 1000)))
         elif t == "wait_for":
             self._locator(st["selector"], timeout=st["timeout"])
+        elif t == "scroll" and self.human:
+            self.human.scroll_to(max(0, min(100, st["percent"])) / 100)
         elif t == "scroll":
             p.evaluate("(r) => { const d = document.scrollingElement || document.documentElement;"
                        " window.scrollTo({top: r * (d.scrollHeight - innerHeight), behavior: 'smooth'}); }",

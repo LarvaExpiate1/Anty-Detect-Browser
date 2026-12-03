@@ -213,7 +213,8 @@ class BrowserSession(threading.Thread):
         pid, name = self.profile.id, scn.get("name", "сценарий")
         self.on_status(pid, f"работает · сценарий {name}…")
         info = {"name": self.profile.name, "login": self.profile.login, "password": self.profile.password,
-                "totp_secret": self.profile.totp}
+                "totp_secret": self.profile.totp,
+                "fields": {(scn.get("field_names") or {}).get(k, k): v for k, v in self.profile.fields.items()}}
 
         def log(text: Any) -> None:
             print(f"[{self.profile.name}] {name}: {text}")
@@ -221,7 +222,7 @@ class BrowserSession(threading.Thread):
 
         runner = Runner(ctx, info, log, self._halt,
                         set_status=(lambda st: self.set_status(pid, st)) if self.set_status else None,
-                        on_error=scn.get("on_error", "stop"))
+                        on_error=scn.get("on_error", "stop"), human_mode=bool(scn.get("human")))
         try:
             n = runner.run(scn.get("steps") or [])
         except Exception as exc:

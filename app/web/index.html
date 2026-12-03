@@ -227,6 +227,24 @@
         </div>
 
         <div class="set-card">
+          <h3><span data-icon="grid"></span>Свои поля</h3>
+          <p class="muted small">Колонки вроде «Баланс», «ID кабинета», «Дата регистрации». Заполняются в профиле, видны в таблице,
+            по ним работают поиск и сортировка. В сценариях: <code>{field:Баланс}</code>.</p>
+          <div class="cf-edit" id="cf-edit"></div>
+          <div class="btn-row">
+            <button class="btn btn-ghost btn-sm" id="cf-add"><span data-icon="plus"></span>Добавить поле</button>
+            <button class="btn btn-primary btn-sm" id="cf-save"><span data-icon="check"></span>Сохранить</button>
+          </div>
+        </div>
+
+        <div class="set-card">
+          <h3><span data-icon="layers"></span>Шаблоны профилей</h3>
+          <p class="muted small">Сохраните настройки профиля как шаблон (кнопка в редакторе профиля или в меню «⋯»),
+            и новые профили, массовое создание и импорт будут начинаться с них.</p>
+          <div class="tpl-list" id="tpl-list"></div>
+        </div>
+
+        <div class="set-card">
           <h3><span data-icon="trash"></span>Корзина</h3>
           <label class="field"><span>Хранить удалённые профили, дней</span><input type="number" min="1" max="90" data-set="trash_days"></label>
           <div class="backup-list" id="trash-list"></div>
@@ -374,6 +392,7 @@
     </div>
     <form class="drawer-body" id="profile-form" autocomplete="off">
       <div class="tab-pane" data-pane="main">
+        <label class="field" id="tpl-row" hidden><span>Шаблон</span><select id="f-template"></select></label>
         <label class="field"><span>Название</span><input name="name" placeholder="Например: GitHub — тест 1" required></label>
         <div class="row2">
           <label class="field"><span>Папка</span><input name="folder" list="folder-list" placeholder="Без папки"></label>
@@ -388,6 +407,7 @@
         </div>
         <label class="field"><span>Стартовая страница</span><input name="start_url" placeholder="https://github.com"></label>
         <label class="field"><span>Заметка</span><textarea name="notes" rows="4" placeholder="Любая информация о профиле"></textarea></label>
+        <div class="cf-box" id="cf-box"></div>
       </div>
       <div class="tab-pane" data-pane="proxy" hidden>
         <div class="segmented" id="proxy-mode">
@@ -482,6 +502,8 @@
       </div>
     </form>
     <div class="drawer-foot">
+      <button class="btn btn-ghost" id="btn-save-tpl" title="Запомнить настройки этого профиля (без аккаунта и прокси), чтобы создавать новые в один клик"><span data-icon="layers"></span>Сохранить как шаблон</button>
+      <span class="grow"></span>
       <button class="btn btn-ghost" data-close>Отмена</button>
       <button class="btn btn-primary" id="btn-save"><span data-icon="check"></span>Сохранить</button>
     </div>
@@ -490,12 +512,36 @@
 
 <!-- modal: import proxies -->
 <div class="overlay center" id="import-overlay" hidden>
-  <div class="modal">
+  <div class="modal import-modal">
     <div class="drawer-head"><h2>Импорт</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
     <div class="tabs" id="import-tabs">
       <button class="tab active" data-itab="proxies">Список прокси</button>
       <button class="tab" data-itab="accounts">Аккаунты</button>
+      <button class="tab" data-itab="table">Из таблицы / антидетекта</button>
       <button class="tab" data-itab="profile">Профиль из файла</button>
+    </div>
+    <div class="modal-body" data-ipane="table" hidden>
+      <p class="hint" style="margin-top:0">Экспорт из <b>Dolphin Anty, AdsPower, GoLogin, Octo, Multilogin</b> или любая таблица:
+        CSV, Excel (.xlsx), JSON. Колонки сопоставятся сами: проверьте и при необходимости поправьте.</p>
+      <label class="dropzone" id="table-drop">
+        <span data-icon="upload"></span><b>Выберите файл</b><small>.csv · .xlsx · .json · .txt</small>
+        <input type="file" id="table-file" accept=".csv,.tsv,.txt,.xlsx,.json" hidden>
+      </label>
+      <div id="table-box" hidden>
+        <div class="table-file-row"><span data-icon="file"></span><b id="table-name" translate="no"></b><span class="muted small" id="table-count"></span>
+          <span class="grow"></span><label class="btn btn-ghost btn-sm">Другой файл<input type="file" id="table-file2" accept=".csv,.tsv,.txt,.xlsx,.json" hidden></label></div>
+        <div class="map-grid" id="table-map"></div>
+        <div class="table-preview" id="table-preview"></div>
+        <div class="row2">
+          <label class="field grow"><span>Шаблон настроек</span><select id="tbl-template"></select></label>
+          <label class="field"><span>ОС</span><select id="tbl-os"><option value="">из файла / шаблона</option><option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux</option><option value="mix">случайно</option></select></label>
+        </div>
+        <div class="row2">
+          <label class="field grow"><span>Папка (если в файле нет)</span><input id="tbl-folder" list="folder-list"></label>
+          <label class="field"><span>Статус (если в файле нет)</span><select id="tbl-status"></select></label>
+          <label class="field"><span>Тип прокси без схемы</span><select id="tbl-ptype"><option value="http">HTTP</option><option value="socks5">SOCKS5</option><option value="socks4">SOCKS4</option></select></label>
+        </div>
+      </div>
     </div>
     <div class="modal-body" data-ipane="accounts" hidden>
       <p class="hint" style="margin-top:0">Одна строка: один аккаунт и один профиль. Последнее поле забирает остаток строки, поэтому прокси
@@ -540,6 +586,7 @@
       <button class="btn btn-ghost" data-close>Отмена</button>
       <button class="btn btn-primary" id="btn-import" data-ipane="proxies"><span data-icon="check"></span>Добавить</button>
       <button class="btn btn-primary" id="btn-import-acc" data-ipane="accounts" hidden><span data-icon="check"></span>Создать профили</button>
+      <button class="btn btn-primary" id="btn-import-table" data-ipane="table" hidden disabled><span data-icon="check"></span>Создать профили</button>
     </div>
   </div>
 </div>
@@ -591,7 +638,7 @@
         <label class="field grow"><span>Название</span><input id="bulk-prefix" value="Профиль"></label>
         <label class="field"><span>Нумерация с</span><input type="number" id="bulk-start" min="1"></label>
       </div>
-      <label class="field"><span>Шаблон: скопировать параметры, отпечаток-настройки, теги и папку из профиля</span><select id="bulk-template"></select></label>
+      <label class="field"><span>Шаблон: сохранённый шаблон или настройки, теги и папка существующего профиля</span><select id="bulk-template"></select></label>
       <div class="field"><span>Операционная система</span>
         <div class="segmented small" id="bulk-os">
           <button type="button" data-v="">Как в шаблоне</button><button type="button" data-v="windows">Windows</button>
@@ -638,6 +685,8 @@
       <div class="bedit-row"><input type="checkbox" data-be="color"><div class="field"><span>Цвет метки</span><div class="colors" id="be-colors"></div></div></div>
       <div class="bedit-row"><input type="checkbox" data-be="os"><label class="field"><span>ОС <small class="faint">(сгенерирует новый отпечаток)</small></span><select id="be-os"><option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux</option></select></label></div>
       <div class="bedit-row"><input type="checkbox" data-be="start_url"><label class="field"><span>Стартовая страница</span><input id="be-start_url" placeholder="https://..."></label></div>
+      <div class="bedit-row" id="be-cf-row"><input type="checkbox" data-be="cf"><div class="field"><span>Своё поле</span>
+        <div class="row2 tight"><select id="be-cf"></select><input id="be-cf-val" placeholder="значение (пусто: очистить)"></div></div></div>
       <div class="bedit-row"><input type="checkbox" data-be="notes"><label class="field"><span>Заметка</span><input id="be-notes"></label></div>
       <div class="bedit-row"><input type="checkbox" data-be="webrtc"><label class="field"><span>WebRTC</span><select id="be-webrtc"><option value="auto">IP прокси</option><option value="off">отключить</option></select></label></div>
       <div class="bedit-row"><input type="checkbox" data-be="canvas"><label class="field"><span>Canvas</span><select id="be-canvas"><option value="auto">авто</option><option value="noise">шум</option><option value="real">реальный</option></select></label></div>
@@ -762,8 +811,10 @@
         <label class="field grow"><span>Название</span><input id="scn-name" placeholder="Например: вход в аккаунт"></label>
         <label class="field"><span>При ошибке шага</span><select id="scn-onerror"><option value="stop">остановить сценарий</option><option value="skip">пропустить шаг</option></select></label>
       </div>
+      <label class="toggle-row human-row"><div><b>Как человек</b><small>Мышь движется по кривой, текст печатается в живом ритме с редкими исправленными опечатками,
+        прокрутка колесом, паузы между действиями. Медленнее, зато естественно.</small></div><span class="toggle"><input type="checkbox" id="scn-human"><i></i></span></label>
       <p class="hint small">Селектор: CSS (<code>#login</code>, <code>button.submit</code>) или по тексту (<code>text=Войти</code>). В тексте работают
-        <code>{login}</code> <code>{password}</code> <code>{totp}</code> <code>{name}</code> <code>{i}</code> (номер повтора) <code>{random}</code> и спинтакс <code>{a|b}</code>.</p>
+        <code>{login}</code> <code>{password}</code> <code>{totp}</code> <code>{name}</code> <code>{i}</code> (номер повтора) <code>{random}</code>, свои поля <code>{field:Баланс}</code> и спинтакс <code>{a|b}</code>.</p>
       <div class="steps" id="scn-steps"></div>
       <div class="btn-row"><button class="btn btn-ghost btn-sm" id="scn-add"><span data-icon="plus"></span>Добавить шаг</button></div>
     </div>

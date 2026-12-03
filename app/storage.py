@@ -76,6 +76,7 @@ class Profile:
     modified: str = ""           # last change (settings or browser data), for sync between PCs
     sync_rev: int = 0            # revision in the sync storage this copy is based on (0: never synced)
     sync_at: str = ""            # "modified" at the moment of the last sync
+    fields: Dict[str, str] = field(default_factory=dict)   # custom fields: {field id: value}
     created: str = field(default_factory=_now)
 
     # ---- paths ----
@@ -345,7 +346,7 @@ class ProfileStore:
         data = asdict(profile)
         for k in ("id", "created", "last_ip", "last_country", "saved_tabs", "launches", "last_launch",
                   "login", "password", "totp", "ip_history", "traffic", "traffic_last", "modified",
-                  "sync_rev", "sync_at"):
+                  "sync_rev", "sync_at", "fields", "num"):
             data.pop(k)
         data["name"] = profile.name + " (копия)"
         data["pinned"] = False
@@ -520,6 +521,8 @@ class Settings:
         "sync_device": "",
         "sync_deleted": [],          # synced profiles deleted here, to delete in the storage too
         "sync_last": "",
+        "custom_fields": [],         # [{id, name, type: text|number|date|url, table: bool}]
+        "templates": [],             # [{id, name, data: {profile settings}, created}]
         "language": "ru",         # [{id, name, url, type, every (minutes, 0 = by hand), fetched, count, error}]
         "check_sites": ["https://browserleaks.com/ip", "https://abrahamjuliot.github.io/creepjs/",
                         "https://pixelscan.net/"],
