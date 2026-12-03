@@ -14,6 +14,7 @@
 [![Build](https://img.shields.io/github/actions/workflow/status/LarvaExpiate1/Anty-Detect-Browser/build.yml?branch=main&label=%D1%81%D0%B1%D0%BE%D1%80%D0%BA%D0%B0)](https://github.com/LarvaExpiate1/Anty-Detect-Browser/actions)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab)
+[![License: MIT](https://img.shields.io/badge/license-MIT-22c55e)](LICENSE)
 
 [**⬇ Скачать установщик**](https://github.com/LarvaExpiate1/Anty-Detect-Browser/releases/latest) ·
 [Возможности](#-возможности) · [Установка](#-установка) · [Автоматизация](#-автоматизация) · [FAQ](#-faq) · [История изменений](CHANGELOG.md)
@@ -311,6 +312,11 @@ python -m pytest -q tests
 1. прогонит тесты;
 2. соберёт установщик на Windows;
 3. опубликует релиз `vX.Y.Z`.
+
+## 📄 Лицензия
+
+[MIT](LICENSE): можно свободно использовать, изменять и распространять, сохраняя уведомление об авторских правах.
+Движок [Camoufox](https://github.com/daijro/camoufox) распространяется под собственной лицензией (MPL 2.0).
 
 ## ⚠️ Ответственность
 
