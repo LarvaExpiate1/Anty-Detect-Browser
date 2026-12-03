@@ -72,6 +72,9 @@ class Profile:
     ip_history: List[Dict[str, Any]] = field(default_factory=list)   # [{ip, cc, at}], newest first
     traffic: int = 0             # bytes received over all launches (approximate)
     traffic_last: int = 0        # bytes received in the last launch
+    modified: str = ""           # last change (settings or browser data), for sync between PCs
+    sync_rev: int = 0            # revision in the sync storage this copy is based on (0: never synced)
+    sync_at: str = ""            # "modified" at the moment of the last sync
     created: str = field(default_factory=_now)
 
     # ---- paths ----
@@ -199,7 +202,7 @@ class ProfileStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._cache: Dict[str, Profile] = {}
-        for p in sorted(self.root.glob("*/profile.json")):
+        for p in sorted(x for x in self.root.glob("*/profile.json") if not x.parent.name.startswith(".")):
             self.load(p.parent.name)
 
     def load(self, pid: str) -> Optional[Profile]:
@@ -213,10 +216,20 @@ class ProfileStore:
         pr.id = pid
         with self._lock:
             self._cache[pid] = pr
-        if secure.AVAILABLE and any(raw.get(k) and not str(raw[k]).startswith(secure.PREFIX)
-                                    for k in SECRET_FIELDS):
+        if (secure.AVAILABLE or secure.master_active()) and any(
+                raw.get(k) and not str(raw[k]).startswith((secure.PREFIX, secure.MK_PREFIX)) for k in SECRET_FIELDS):
             self.save(pr)  # saved by an older version: encrypt the proxy now
         return pr
+
+    def reload(self) -> None:
+        """Re-read every profile (e.g. after the master password unsealed the secrets)."""
+        for p in sorted(x for x in self.root.glob("*/profile.json") if not x.parent.name.startswith(".")):
+            self.load(p.parent.name)
+
+    def resave_all(self) -> None:
+        """Write every profile again, so secrets are encrypted with the current key."""
+        for p in self.all():
+            self.save(p, touch=False)
 
     def folders(self) -> List[str]:
         return sorted({p.folder for p in self.all() if p.folder}, key=str.lower)
@@ -228,8 +241,10 @@ class ProfileStore:
     def get(self, pid: str) -> Optional[Profile]:
         return self._cache.get(pid)
 
-    def save(self, profile: Profile) -> None:
+    def save(self, profile: Profile, touch: bool = True) -> None:
         with self._lock:
+            if touch:
+                profile.modified = datetime.now().isoformat(timespec="microseconds")
             self._cache[profile.id] = profile
             _write_json(profile.dir / "profile.json", _to_disk(profile))
 
@@ -304,7 +319,8 @@ class ProfileStore:
     def clone(self, profile: Profile) -> Profile:
         data = asdict(profile)
         for k in ("id", "created", "last_ip", "last_country", "saved_tabs", "launches", "last_launch",
-                  "login", "password", "totp", "ip_history", "traffic", "traffic_last"):
+                  "login", "password", "totp", "ip_history", "traffic", "traffic_last", "modified",
+                  "sync_rev", "sync_at"):
             data.pop(k)
         data["name"] = profile.name + " (копия)"
         data["pinned"] = False
@@ -323,6 +339,32 @@ class ProfileStore:
                     z.write(f, rel.as_posix())
                 except OSError:  # file locked by a running browser
                     continue
+
+    def replace_from_zip(self, src: Path, pid: str) -> Profile:
+        """Put the profile from an export archive in place of profile `pid`, keeping its id."""
+        stage = self.root / f".{pid}.incoming"
+        old = self.root / f".{pid}.old"
+        shutil.rmtree(stage, ignore_errors=True)
+        shutil.rmtree(old, ignore_errors=True)
+        stage.mkdir(parents=True)
+        root = stage.resolve()
+        with zipfile.ZipFile(src) as z:
+            for info in z.infolist():
+                target = (stage / info.filename).resolve()
+                if root not in target.parents and target != root:  # zip-slip guard
+                    continue
+                z.extract(info, stage)
+        meta = json.loads((stage / "profile.json").read_text(encoding="utf-8"))
+        meta["id"] = pid
+        pr = profile_from_dict(meta)
+        dest = self.root / pid
+        with self._lock:
+            if dest.exists():
+                dest.rename(old)
+            stage.rename(dest)
+            shutil.rmtree(old, ignore_errors=True)
+            self.save(pr, touch=False)  # re-encrypts the secrets for this PC
+        return pr
 
     def import_zip(self, src: Path) -> Profile:
         with zipfile.ZipFile(src) as z:
@@ -352,12 +394,22 @@ class ProxyStore:
     def __init__(self, path: Optional[Path] = None):
         self.path = path or paths.PROXIES_FILE
         self._lock = threading.RLock()
+        self.reload()
+
+    def resave(self) -> None:
+        with self._lock:
+            self._flush()
+
+    def reload(self) -> None:
         try:
             self._items: List[Dict[str, Any]] = json.loads(self.path.read_text(encoding="utf-8"))
             for it in self._items:
                 it["url"] = secure.unprotect(it.get("url", ""))
             self._items = [it for it in self._items if it["url"]]
-            if secure.AVAILABLE and "dpapi:" not in self.path.read_text(encoding="utf-8") and self._items:
+            on_disk = json.loads(self.path.read_text(encoding="utf-8"))
+            plain = any(it.get("url") and not str(it["url"]).startswith((secure.PREFIX, secure.MK_PREFIX))
+                        for it in on_disk)
+            if (secure.AVAILABLE or secure.master_active()) and plain:
                 self._flush()  # saved by an older version: encrypt now
         except Exception:  # noqa: BLE001
             self._items = []
@@ -424,10 +476,25 @@ class Settings:
         "tg_chat": "",               # bound chat id ("/start <tg_code>" in the bot)
         "tg_code": "",
         "tg_notify": ["error", "proxy", "task", "scenario"],
-        "proxy_sources": [],         # [{id, name, url, type, every (minutes, 0 = by hand), fetched, count, error}]
+        "proxy_sources": [],
+        "master_encrypt": False,     # secrets encrypted with a key from the app password
+        "master_salt": "",
+        "sync_kind": "",             # "" (off) | "folder" | "webdav"
+        "sync_path": "",             # folder path or WebDAV URL
+        "sync_user": "",
+        "sync_pass": "",             # WebDAV password (encrypted on disk)
+        "sync_secret": "",           # passphrase that encrypts profiles in the shared storage
+        "sync_every": 0,             # minutes, 0 = by hand
+        "sync_on_close": True,       # push a profile after its window is closed
+        "sync_device": "",
+        "sync_deleted": [],          # synced profiles deleted here, to delete in the storage too
+        "sync_last": "",
+        "language": "ru",         # [{id, name, url, type, every (minutes, 0 = by hand), fetched, count, error}]
         "check_sites": ["https://browserleaks.com/ip", "https://abrahamjuliot.github.io/creepjs/",
                         "https://pixelscan.net/"],
     }
+
+    SECRET_KEYS = ("tg_token", "sync_secret", "sync_pass")   # encrypted on disk like profile secrets
 
     def __init__(self, path: Optional[Path] = None):
         self.path = path or paths.SETTINGS_FILE
@@ -436,8 +503,25 @@ class Settings:
             self.data = {**self.DEFAULTS, **json.loads(self.path.read_text(encoding="utf-8"))}
         except Exception:  # noqa: BLE001
             self.data = dict(self.DEFAULTS)
+        self.reload_secrets()
         if not self.data.get("api_token"):
             self.set("api_token", uuid.uuid4().hex)
+
+    def reload_secrets(self) -> None:
+        try:
+            disk = json.loads(self.path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            disk = {}
+        with self._lock:
+            for k in self.SECRET_KEYS:
+                self.data[k] = secure.unprotect(str(disk.get(k) or self.data.get(k) or ""))
+
+    def _disk(self) -> Dict[str, Any]:
+        return {**self.data, **{k: secure.protect(str(self.data.get(k) or "")) for k in self.SECRET_KEYS}}
+
+    def resave(self) -> None:
+        with self._lock:
+            _write_json(self.path, self._disk())
 
     def get(self, key: str) -> Any:
         with self._lock:
@@ -449,4 +533,4 @@ class Settings:
     def update(self, **values: Any) -> None:
         with self._lock:
             self.data.update(values)
-            _write_json(self.path, self.data)
+            _write_json(self.path, self._disk())

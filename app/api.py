@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import (__version__, backup, cookies, extensions, fpconfig, netinfo, paths, scenarios, scheduler, scripts,
+from . import (__version__, backup, cloudsync, cookies, extensions, fpconfig, netinfo, paths, scenarios, scheduler, scripts,
                secure, sync, telegram, totp, warmup, windows)
 from .launcher import Launcher
 from .localapi import LocalApiServer
@@ -44,7 +44,7 @@ USER_SETTINGS = {"check_proxy_before_launch": bool, "api_enabled": bool, "api_po
                  "backup_enabled": bool, "backup_keep": int, "backup_with_browser_data": bool,
                  "update_check": bool, "check_sites": list, "search_engine": str,
                  "proxy_autoreplace": bool, "warmup_sites": list, "warmup_count": int, "warmup_per_site": int,
-                 "trash_days": int, "max_running": int, "theme": str, "sync_delay_max": int}
+                 "trash_days": int, "max_running": int, "theme": str, "sync_delay_max": int, "language": str}
 # callable while the app is locked with a password
 UNLOCKED_METHODS = {"app_info", "unlock", "setup_status", "get_state", "running_count", "shutdown"}
 STATE_KEYS = ("state", "status_text", "running", "last_ip", "last_country", "launches", "last_launch")
@@ -129,7 +129,11 @@ class Api:
         self._localapi: Optional[LocalApiServer] = None
         self._restart_localapi()
         self._bot = telegram.Bot(self._settings, self._tg_command)
-        self._bot.restart()
+        if not self._sealed():
+            self._bot.restart()
+        self._cloud: Dict[str, Any] = {"busy": False, "message": "", "error": "", "stats": None}
+        self._cloud_lock = threading.Lock()
+        threading.Thread(target=self._cloud_loop, daemon=True, name="cloud-sync").start()
         threading.Thread(target=self._sources_loop, daemon=True, name="proxy-sources").start()
         try:
             scripts.ensure_example()
@@ -206,17 +210,44 @@ class Api:
                     p.traffic += used
                     p.traffic_last = used
                 self._profiles.save(p)
+        if self._settings.get("sync_kind") and self._settings.get("sync_on_close"):
+            self._pool.submit(self._cloud_push_one, pid)
 
     # ------------------------------------------------------------ app
     def app_info(self) -> Dict[str, Any]:
         return {"version": __version__, "os_choices": OS_CHOICES, "colors": COLORS,
                 "data_dir": str(paths.DATA_DIR), "native": self._window is not None,
                 "locked": not self._unlocked, "theme": self._settings.get("theme"),
+                "language": self._settings.get("language") or "ru",
                 "statuses": self._settings.get("statuses") if self._unlocked else []}
+
+    def _sealed(self) -> bool:
+        """Secrets are encrypted with the master password and it has not been entered yet."""
+        return bool(self._settings.get("master_encrypt")) and not secure.master_active()
+
+    def _unseal(self, password: str) -> None:
+        secure.set_master(secure.derive_key(password, self._settings.get("master_salt")))
+        self._settings.reload_secrets()
+        self._profiles.reload()
+        self._proxies.reload()
+        self._bot.restart()
+
+    def _rekey(self, key: Optional[bytes]) -> None:
+        """Encrypt every secret again with a new master key (None: back to DPAPI / plain)."""
+        secure.set_master(key)
+        self._profiles.resave_all()
+        self._proxies.resave()
+        self._settings.resave()
 
     def unlock(self, password: str) -> Dict[str, Any]:
         stored = self._settings.get("password_hash")
         if not stored or secure.check_password(password or "", stored):
+            if self._sealed():
+                try:
+                    self._unseal(password or "")
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return _err(f"Не удалось расшифровать данные: {exc}")
             self._unlocked = True
             return _ok()
         time.sleep(0.8)  # slow down guessing
@@ -234,8 +265,37 @@ class Api:
             return _err("Текущий пароль неверный")
         if new and len(new) < 4:
             return _err("Пароль слишком короткий: минимум 4 символа")
-        self._settings.set("password_hash", secure.hash_password(new) if new else "")
+        with self._lock:
+            if self._settings.get("master_encrypt"):
+                if new:
+                    salt = secure.new_salt()
+                    self._rekey(secure.derive_key(new, salt))
+                    self._settings.update(master_salt=salt)
+                else:  # no password: nothing to derive the key from
+                    self._rekey(None)
+                    self._settings.update(master_encrypt=False, master_salt="")
+            self._settings.set("password_hash", secure.hash_password(new) if new else "")
         return _ok(enabled=bool(new))
+
+    def set_master_encrypt(self, enabled: bool, password: str) -> Dict[str, Any]:
+        """Encrypt logins, passwords, 2FA keys, proxies and tokens with the app password (any OS)."""
+        stored = self._settings.get("password_hash")
+        if not stored:
+            return _err("Сначала задайте пароль на приложение")
+        if not secure.check_password(password or "", stored):
+            time.sleep(0.8)
+            return _err("Пароль неверный")
+        if enabled and not secure.master_supported():
+            return _err("Не найден модуль cryptography")
+        with self._lock:
+            if enabled:
+                salt = secure.new_salt()
+                self._rekey(secure.derive_key(password, salt))
+                self._settings.update(master_encrypt=True, master_salt=salt)
+            else:
+                self._rekey(None)
+                self._settings.update(master_encrypt=False, master_salt="")
+        return _ok(enabled=bool(enabled))
 
     def setup_status(self) -> Dict[str, Any]:
         return self._setup.status()
@@ -316,7 +376,8 @@ class Api:
             out[p.id] = {k: j[k] for k in STATE_KEYS}
         return {"profiles": out, "setup": self._setup.status(), "update": self._updater.status(),
                 "backup": dict(self._backup_state), "bulk": dict(self._bulk_state),
-                "sync": self._sync_state(), "record": self.record_state()}
+                "sync": self._sync_state(), "record": self.record_state(),
+                "cloud": {"busy": self._cloud["busy"], "message": self._cloud["message"], "error": self._cloud["error"]}}
 
     def fp_defaults(self) -> Dict[str, Any]:
         return dict(fpconfig.DEFAULTS)
@@ -427,6 +488,8 @@ class Api:
         for pid in ids:
             p = self._profiles.get(pid)
             if p and not self._launcher.is_running(pid):
+                if p.sync_rev:  # delete it in the sync storage too
+                    self._settings.set("sync_deleted", list(self._settings.get("sync_deleted") or []) + [pid])
                 self._profiles.trash(p)
                 self._status.pop(pid, None)
                 n += 1
@@ -440,7 +503,11 @@ class Api:
         n, errors = 0, []
         for key in keys:
             try:
-                self._profiles.restore_trash(key)
+                p = self._profiles.restore_trash(key)
+                if p.sync_rev:  # deleted in the storage: it comes back as a new synced profile
+                    p.sync_rev, p.sync_at = 0, ""
+                    self._profiles.save(p)
+                    self._settings.set("sync_deleted", [x for x in self._settings.get("sync_deleted") or [] if x != p.id])
                 n += 1
             except Exception as exc:  # noqa: BLE001
                 errors.append(str(exc))
@@ -1175,6 +1242,8 @@ class Api:
 
     def _run_task(self, t: Dict[str, Any]) -> str:
         """Runs from the scheduler thread even while the app is locked with a password."""
+        if self._sealed():
+            return "пропущено: данные зашифрованы, приложение ждёт мастер-пароль"
         ids = self._task_ids(t)
         if not ids:
             return "нет профилей"
@@ -1493,6 +1562,96 @@ class Api:
                    traffic_last=netinfo.fmt_bytes(p.traffic_last),
                    traffic_now=netinfo.fmt_bytes(s.traffic) if s else "")
 
+    # ------------------------------------------------------------ sync between PCs
+    def cloud_settings(self) -> Dict[str, Any]:
+        g = self._settings.get
+        return {"kind": g("sync_kind") or "", "path": g("sync_path") or "", "user": g("sync_user") or "",
+                "pass_set": bool(g("sync_pass")), "secret_set": bool(g("sync_secret")), "every": g("sync_every") or 0,
+                "on_close": bool(g("sync_on_close")), "device": g("sync_device") or "", "last": g("sync_last") or "",
+                **self._cloud}
+
+    def cloud_save(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        kind = data.get("kind") or ""
+        if kind not in ("", "folder", "webdav"):
+            return _err("Неизвестный тип хранилища")
+        upd: Dict[str, Any] = {"sync_kind": kind, "sync_path": str(data.get("path") or "").strip(),
+                               "sync_user": str(data.get("user") or "").strip(),
+                               "sync_on_close": bool(data.get("on_close", True))}
+        try:
+            upd["sync_every"] = max(0, min(1440, int(data.get("every") or 0)))
+        except (TypeError, ValueError):
+            upd["sync_every"] = 0
+        if data.get("pass"):
+            upd["sync_pass"] = str(data["pass"])
+        if data.get("secret"):
+            if len(str(data["secret"])) < 8:
+                return _err("Ключ синхронизации: не короче 8 символов")
+            upd["sync_secret"] = str(data["secret"])
+        if data.get("device"):
+            upd["sync_device"] = str(data["device"]).strip()[:40]
+        if kind and not upd["sync_path"]:
+            return _err("Укажите папку или адрес WebDAV")
+        if kind == "folder" and not Path(upd["sync_path"]).expanduser().exists():
+            return _err("Такой папки нет")
+        if kind == "webdav" and not upd["sync_path"].startswith(("http://", "https://")):
+            return _err("Адрес WebDAV должен начинаться с https://")
+        if kind and not (upd.get("sync_secret") or self._settings.get("sync_secret")):
+            return _err("Задайте ключ синхронизации: он шифрует профили в хранилище, на всех ПК одинаковый")
+        self._settings.update(**upd)
+        return _ok(cloud=self.cloud_settings())
+
+    def cloud_sync_now(self) -> Dict[str, Any]:
+        if not self._settings.get("sync_kind"):
+            return _err("Сначала настройте синхронизацию")
+        if self._cloud["busy"]:
+            return _ok()
+        self._cloud.update(busy=True, message="Подключаюсь к хранилищу…", error="")
+        self._pool.submit(self._cloud_run)
+        return _ok()
+
+    def _cloud_syncer(self) -> "cloudsync.Syncer":
+        return cloudsync.Syncer(self._settings, self._profiles, self._launcher.running_ids,
+                                self._log, lambda m: self._cloud.update(message=m))
+
+    def _cloud_run(self) -> None:
+        with self._cloud_lock:
+            self._cloud.update(busy=True, error="")
+            try:
+                st = self._cloud_syncer().run()
+                self._cloud.update(stats=st, message=(f"Готово: отправлено {st['sent']}, получено {st['got']}"
+                                                      + (f", удалено {st['deleted']}" if st["deleted"] else "")
+                                                      + (f", запущенных пропущено {st['skipped']}" if st["skipped"] else "")))
+                self._settings.set("sync_last", datetime.now().isoformat(timespec="seconds"))
+            except Exception as exc:  # noqa: BLE001
+                traceback.print_exc()
+                self._cloud.update(error=str(exc)[:200], message="")
+            finally:
+                self._cloud["busy"] = False
+
+    def _cloud_push_one(self, pid: str) -> None:
+        if self._sealed():
+            return
+        with self._cloud_lock:
+            try:
+                self._cloud_syncer().push_one(pid)
+            except Exception as exc:  # noqa: BLE001
+                self._log(pid, "sync", f"Не удалось отправить в хранилище: {exc}"[:200])
+
+    def _cloud_loop(self) -> None:
+        while True:
+            time.sleep(60)
+            every = int(self._settings.get("sync_every") or 0)
+            if not every or not self._settings.get("sync_kind") or self._sealed() or self._cloud["busy"]:
+                continue
+            last = self._settings.get("sync_last") or ""
+            try:
+                due = not last or (datetime.now() - datetime.fromisoformat(last)).total_seconds() >= every * 60
+            except ValueError:
+                due = True
+            if due:
+                self._cloud.update(busy=True, message="Синхронизация по расписанию…", error="")
+                self._cloud_run()
+
     # ------------------------------------------------------------ telegram
     def tg_status(self) -> Dict[str, Any]:
         st = self._bot.status()
@@ -1533,6 +1692,8 @@ class Api:
 
     def _tg_command(self, cmd: str, arg: str) -> Any:
         """Runs in the bot thread, also while the app is locked with a password."""
+        if self._sealed():
+            return "Данные зашифрованы мастер-паролем: откройте приложение и введите пароль"
         prev = getattr(self._trusted, "ok", False)
         self._trusted.ok = True
         try:
@@ -1675,7 +1836,9 @@ class Api:
                 "backups": backup.list_backups(), "data_dir": str(paths.DATA_DIR),
                 "scripts_dir": str(paths.SCRIPTS_DIR), "update": self._updater.status(),
                 "search_engines": list(SEARCH_ENGINES), "statuses": self._settings.get("statuses"),
-                "trash": ProfileStore.list_trash(), "telegram": self.tg_status()}
+                "trash": ProfileStore.list_trash(), "telegram": self.tg_status(),
+                "master_encrypt": bool(self._settings.get("master_encrypt")), "master_supported": secure.master_supported(),
+                "cloud": self.cloud_settings()}
 
     def set_settings(self, data: Dict[str, Any]) -> Dict[str, Any]:
         clean: Dict[str, Any] = {}
@@ -1707,6 +1870,8 @@ class Api:
                 clean[k] = max(lo, min(hi, clean[k]))
         if "theme" in clean and clean["theme"] not in ("dark", "light", "system"):
             clean["theme"] = "dark"
+        if "language" in clean and clean["language"] not in ("ru", "en"):
+            clean["language"] = "ru"
         api_changed = any(k in clean and clean[k] != self._settings.get(k) for k in ("api_enabled", "api_port"))
         self._settings.update(**clean)
         if "search_engine" in clean:

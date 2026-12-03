@@ -562,7 +562,7 @@ kbd { display: inline-block; min-width: 22px; padding: 1px 6px; border: 1px soli
 .setup-banner.rec > span.rec-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--red); animation: syncpulse 1s ease-in-out infinite; }
 [data-theme="light"] .setup-banner.rec { color: #9d1f2b; }
 #scn-record .ico { color: var(--red); }
-@media (max-width: 1360px) { .col-notes, .notes-cell { display: none; } .launch-cell small { display: none; } }
+@media (max-width: 1360px) { .col-notes { display: none; } .launch-cell small { display: none; } }
 
 /* ---------- 0.8: proxy quality, sources, fingerprint report, telegram ---------- */
 .iptype { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 99px; margin-right: 4px; background: var(--surface-2); border: 1px solid var(--border-strong); }
@@ -599,3 +599,7 @@ td .small .ico { width: 12px; height: 12px; vertical-align: -2px; margin-right: 
 .tg-notify { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; }
 .tg-state { margin: 10px 0 4px; line-height: 1.6; }
 .tg-code { user-select: all; font-size: 13px; padding: 2px 6px; }
+
+/* ---------- 0.9: master password, sync between PCs ---------- */
+.mk-row { margin-top: 14px; }
+.spinner.inline { display: inline-block; width: 12px; height: 12px; vertical-align: -2px; margin-right: 4px; }

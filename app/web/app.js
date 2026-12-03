@@ -67,7 +67,13 @@ let api = null;
 const call = async (name, ...args) => {
   try { return await api[name](...args); } catch (e) { toast(String(e?.message || e), "err"); throw e; }
 };
-const plural = (n, a, b, c) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? a : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? b : c; };
+const PLURAL_EN = { "ведомый": ["follower", "followers"], "вкладка": ["tab", "tabs"], "действие": ["action", "actions"], "день": ["day", "days"],
+  "запуск": ["launch", "launches"], "минуту": ["minute", "minutes"], "прокси": ["proxy", "proxies"], "профиль": ["profile", "profiles"],
+  "час": ["hour", "hours"], "шаг": ["step", "steps"], "ядро": ["core", "cores"] };
+const plural = (n, a, b, c) => {
+  if (window.I18N && I18N.lang === "en" && PLURAL_EN[a]) return PLURAL_EN[a][n === 1 ? 0 : 1];
+  const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? a : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? b : c;
+};
 
 function ago(iso) {
   if (!iso) return "";
@@ -224,7 +230,7 @@ function renderFolders() {
   if (!names.length) { box.innerHTML = ""; return; }
   const none = S.profiles.filter((p) => !p.folder).length;
   const item = (key, label, n, editable) => `<a class="folder-item ${S.folder === key && S.page === "profiles" ? "active" : ""}" data-folder="${esc(key)}">
-      ${icon("folder")}<span class="fname">${esc(label)}</span>${editable ? `<button class="fedit" data-frename title="Переименовать">${icon("edit")}</button>` : ""}<span class="nav-count">${n}</span></a>`;
+      ${icon("folder")}<span class="fname"${editable ? ' translate="no"' : ""}>${esc(label)}</span>${editable ? `<button class="fedit" data-frename title="Переименовать">${icon("edit")}</button>` : ""}<span class="nav-count">${n}</span></a>`;
   box.innerHTML = names.map((n) => item(n, n, S.profiles.filter((p) => p.folder === n).length, true)).join("")
     + (none ? item("", "Без папки", none, false) : "");
 }
@@ -242,15 +248,15 @@ function renderProfiles() {
       <td><label class="check"><input type="checkbox" data-check ${S.selected.has(p.id) ? "checked" : ""}><span></span></label></td>
       <td><div class="pname">
         <div class="os-badge ${p.color ? "colored" : ""}" title="${OS_NAME[p.os] || p.os}" style="${p.color ? `color:${p.color};border-color:${p.color}66;background:${p.color}1f` : ""}">${icon(OS_ICON[p.os] || "globe")}</div>
-        <div><div class="pname-title-row"><span class="pname-title" data-edit>${esc(p.name)}</span>
+        <div><div class="pname-title-row"><span class="pname-title" data-edit translate="no">${esc(p.name)}</span>
           <button class="star ${p.pinned ? "on" : ""}" data-pin title="${p.pinned ? "Открепить" : "Закрепить сверху"}">${icon("star")}</button>
           ${p.has_totp ? `<button class="star totp-btn" data-totp title="Скопировать код 2FA">${icon("shield")}</button>` : ""}
           ${statusBadge(p)}</div>
-        ${p.tags.length ? `<div class="tags">${p.tags.map((t) => `<span class="tag" style="${tagStyle(t)}">${esc(t)}</span>`).join("")}</div>` : ""}</div></div></td>
+        ${p.tags.length ? `<div class="tags">${p.tags.map((t) => `<span class="tag" style="${tagStyle(t)}" translate="no">${esc(t)}</span>`).join("")}</div>` : ""}</div></div></td>
       <td>${statusChip(p)}</td>
       <td>${proxyCell(p)}</td>
       <td class="launch-cell">${p.last_launch ? `${esc(ago(p.last_launch))}<small>${p.launches} ${plural(p.launches, "запуск", "запуска", "запусков")}${p.tabs ? ` · ${p.tabs} ${plural(p.tabs, "вкладка", "вкладки", "вкладок")}` : ""}</small>` : '<span class="faint">ещё не запускался</span>'}</td>
-      <td><div class="notes-cell" title="${esc(p.notes)}">${esc(p.notes) || '<span class="faint">—</span>'}</div></td>
+      <td class="col-notes"><div class="notes-cell" translate="no" title="${esc(p.notes)}">${esc(p.notes) || '<span class="faint">—</span>'}</div></td>
       <td class="actions">
         ${p.running || p.state === "queued" ? `<button class="btn btn-sm btn-stop" data-stop>${icon("stop")}${p.state === "queued" ? "Отмена" : "Стоп"}</button>`
                     : `<button class="btn btn-sm btn-start" data-start>${icon("play")}Запустить</button>`}
@@ -289,6 +295,9 @@ async function pollState() {
     }
     renderSync(res.sync || {});
     renderRecord(res.record || {});
+    if (S.page === "settings" && res.cloud) renderCloudState(res.cloud);
+    if (res.cloud && S.cloudBusy && !res.cloud.busy) { if (!res.cloud.error) loadProfiles(); }
+    S.cloudBusy = res.cloud?.busy;
     if (S.page === "settings") { $("#backup-state").textContent = res.backup?.busy ? res.backup.message : ""; $("#backup-now").disabled = !!res.backup?.busy; }
     const st = res.profiles;
     let changed = Object.keys(st).length !== S.profiles.length;
@@ -754,16 +763,18 @@ async function addExtensions(files) {
 }
 
 /* ---------------------------------------------------------------- prompt */
-function promptBox(title, text, value = "", okText = "OK") {
+function promptBox(title, text, value = "", okText = "OK", type = "text") {
   return new Promise((resolve) => {
     const o = $("#prompt-overlay"), inp = $("#prompt-input");
+    inp.type = type;
     $("#prompt-title").textContent = title; $("#prompt-text").textContent = text; $("#prompt-ok").textContent = okText;
     inp.value = value; o.hidden = false; setTimeout(() => { inp.focus(); inp.select(); }, 30);
     const done = (v) => { o.hidden = true; $("#prompt-ok").onclick = null; o.onmousedown = null; inp.onkeydown = null; $("[data-pclose]", o).onclick = null; resolve(v); };
-    $("#prompt-ok").onclick = () => done(inp.value.trim());
+    const val = () => (type === "password" ? inp.value : inp.value.trim());
+    $("#prompt-ok").onclick = () => done(val());
     $("[data-pclose]", o).onclick = () => done(null);
     o.onmousedown = (e) => { if (e.target === o) done(null); };
-    inp.onkeydown = (e) => { if (e.key === "Enter") done(inp.value.trim()); if (e.key === "Escape") { e.stopPropagation(); done(null); } };
+    inp.onkeydown = (e) => { if (e.key === "Enter") done(val()); if (e.key === "Escape") { e.stopPropagation(); done(null); } };
   });
 }
 
@@ -848,7 +859,9 @@ async function loadSettings() {
     ? (st.api_running ? `<span class="ok-text">Работает: http://127.0.0.1:${st.api_port}/api/v1</span>` : `<span class="err-text">Не запущен: ${esc(st.api_error || "ошибка")}</span>`)
     : "Выключен";
   $("#api-doc").textContent = API_DOC(st.api_port, st.api_token);
-  $("#enc-state").textContent = st.encryption
+  $("#enc-state").textContent = st.master_encrypt
+    ? "Логины, пароли, ключи 2FA, прокси и токены зашифрованы мастер-паролем (AES-256). Без пароля приложения их не прочитать."
+    : st.encryption
     ? "Прокси (с логинами и паролями) хранятся на диске зашифрованными средствами Windows (DPAPI): расшифровать их может только ваша учётная запись Windows на этом ПК. Пароль на приложение закрывает доступ к интерфейсу."
     : "Шифрование прокси доступно только в Windows. Пароль на приложение закрывает доступ к интерфейсу.";
   $("#pw-old-row").hidden = !st.password_set;
@@ -861,6 +874,11 @@ async function loadSettings() {
   renderStatusEdit(S.statuses);
   renderTrash(st.trash);
   renderTelegram(st.telegram);
+  renderCloud(st.cloud);
+  $("#mk-row").hidden = !st.master_supported;
+  $("#mk-toggle").checked = !!st.master_encrypt;
+  $("#mk-toggle").disabled = !st.password_set;
+  $("#mk-row").title = st.password_set ? "" : "Сначала задайте пароль на приложение";
   applyTheme(st.theme);
   loadTasks();
   renderUpdate(st.update);
@@ -876,6 +894,7 @@ function settingChanged(el) {
     });
     const r = await call("set_settings", data);
     if (!r.ok) toast(r.error, "err"); else toast("Настройки сохранены");
+    if (r.ok && el.dataset.set === "language" && window.I18N && I18N.set(el.value)) { location.reload(); return; }
     loadSettings();
   }, el.tagName === "TEXTAREA" || el.type === "number" ? 700 : 0);
 }
@@ -1075,7 +1094,7 @@ async function updateTotp() {
 }
 function startTotp() { clearInterval(totpTimer); updateTotp(); totpTimer = setInterval(() => { if ($("#drawer-overlay").hidden) clearInterval(totpTimer); else updateTotp(); }, 1000); }
 const JOURNAL_ICON = { launch: "play", stop: "stop", ip: "globe", error: "alert", proxy: "shuffle", edit: "edit", status: "tag",
-  cookies: "cookie", trash: "trash", restore: "refresh", script: "terminal", warmup: "flame", check: "scan" };
+  cookies: "cookie", trash: "trash", restore: "refresh", script: "terminal", warmup: "flame", check: "scan", sync: "sync" };
 async function loadExtra(id) {
   $("#ip-extra").hidden = true;
   if (!id) return;
@@ -1155,6 +1174,30 @@ async function saveSource() {
     else toast(r.error, "err");
     await loadProxies(); renderSources();
   } finally { btn.disabled = false; }
+}
+
+/* ---------------------------------------------------------------- sync between PCs */
+function renderCloud(c) {
+  if (!c) return;
+  $("#cl-kind").value = c.kind; $("#cl-path").value = c.path; $("#cl-user").value = c.user;
+  $("#cl-pass").value = ""; $("#cl-pass").placeholder = c.pass_set ? "сохранён" : "";
+  $("#cl-secret").value = ""; $("#cl-secret").placeholder = c.secret_set ? "сохранён" : "придумайте фразу";
+  $("#cl-every").value = String(c.every || 0); $("#cl-device").value = c.device; $("#cl-onclose").checked = c.on_close;
+  cloudKind(); renderCloudState(c);
+}
+function cloudKind() {
+  const k = $("#cl-kind").value;
+  $("#cl-fields").hidden = !k; $("#cl-auth").hidden = k !== "webdav"; $("#cl-now").hidden = !S.settings?.cloud?.kind;
+  $("#cl-path-label").textContent = k === "webdav" ? "Адрес WebDAV" : "Папка";
+  $("#cl-path").placeholder = k === "webdav" ? "https://webdav.yandex.ru/  или  https://cloud.example.com/remote.php/dav/files/me/" : "D:\\Dropbox\\anty";
+}
+function renderCloudState(c) {
+  const last = S.settings?.cloud?.last;
+  $("#cl-state").innerHTML = c.busy ? `<span class="spinner inline"></span> ${esc(c.message || "Синхронизация…")}`
+    : c.error ? `<span class="err-text">${esc(c.error)}</span>`
+    : c.message ? `<span class="ok-text">${esc(c.message)}</span>`
+    : last ? `Последняя синхронизация: ${esc(new Date(last).toLocaleString("ru-RU"))}` : "";
+  $("#cl-now").disabled = !!c.busy;
 }
 
 /* ---------------------------------------------------------------- telegram */
@@ -1338,7 +1381,7 @@ async function loadScenarios() {
   if (S.page !== "scenarios") return;
   $("#scn-empty").hidden = S.scenarios.length > 0;
   $("#scn-grid").innerHTML = S.scenarios.map((s) => `<div class="scn-card" data-scn="${s.id}">
-      <div class="scn-head"><div class="ext-icon">${icon("workflow")}</div><div class="grow"><b>${esc(s.name)}</b>
+      <div class="scn-head"><div class="ext-icon">${icon("workflow")}</div><div class="grow"><b translate="no">${esc(s.name)}</b>
       <small class="muted">${s.steps.length} ${plural(s.steps.length, "шаг", "шага", "шагов")} · ${esc(ago(s.updated))}</small></div></div>
       <div class="scn-steps-preview">${s.steps.slice(0, 5).map((st) => `<span>${icon(STEP_ICON[st.type] || "info")}${esc(STEP_LABEL[st.type])}</span>`).join("")}${s.steps.length > 5 ? `<span class="faint">ещё ${s.steps.length - 5}…</span>` : ""}</div>
       <div class="scn-actions">
@@ -1500,6 +1543,28 @@ function bind() {
   $("#fpr-sites").onclick = async () => {
     const r = await call("open_check_sites", S.fprFor);
     if (!r.ok) toast(r.error, "err"); else toast("Открываю сайты проверки в профиле", "info");
+  };
+  $("#cl-kind").onchange = cloudKind;
+  $("#cl-save").onclick = async () => {
+    const r = await call("cloud_save", { kind: $("#cl-kind").value, path: $("#cl-path").value, user: $("#cl-user").value, pass: $("#cl-pass").value,
+      secret: $("#cl-secret").value, every: +$("#cl-every").value, device: $("#cl-device").value, on_close: $("#cl-onclose").checked });
+    if (!r.ok) { toast(r.error, "err"); return; }
+    S.settings.cloud = r.cloud; renderCloud(r.cloud); toast(r.cloud.kind ? "Синхронизация настроена" : "Синхронизация выключена");
+  };
+  $("#cl-now").onclick = async () => {
+    const r = await call("cloud_sync_now");
+    if (!r.ok) toast(r.error, "err"); else { S.cloudBusy = true; renderCloudState({ busy: true, message: "Подключаюсь к хранилищу…" }); }
+  };
+  $("#mk-toggle").onchange = async (e) => {
+    const on = e.target.checked;
+    const pw = await promptBox(on ? "Включить шифрование мастер-паролем" : "Выключить шифрование",
+      on ? "Введите пароль приложения. Если забудете его, логины, пароли, 2FA и прокси будет не восстановить." : "Введите пароль приложения",
+      "", on ? "Зашифровать" : "Выключить", "password");
+    if (pw === null) { e.target.checked = !on; return; }
+    const r = await call("set_master_encrypt", on, pw);
+    if (!r.ok) { toast(r.error, "err"); e.target.checked = !on; return; }
+    toast(on ? "Данные зашифрованы мастер-паролем" : "Шифрование мастер-паролем выключено");
+    loadSettings();
   };
   $("#tg-save").onclick = async () => {
     const r = await call("tg_save", { token: $("#tg-token").value.trim(), enabled: $("#tg-enabled").checked,
@@ -1849,6 +1914,7 @@ async function boot() {
   try { $("#tz-list").innerHTML = Intl.supportedValuesOf("timeZone").map((z) => `<option value="${z}">`).join(""); } catch (_) { /* old engine */ }
   $("#btn-data-dir").title = info.data_dir;
   applyTheme(info.theme || "dark");
+  if (window.I18N && I18N.set(info.language)) { location.reload(); return; }
   S.statuses = info.statuses || [];
   if (info.locked) { showLock(true); return; }
   await bootUnlocked();

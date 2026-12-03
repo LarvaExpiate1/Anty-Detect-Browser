@@ -186,7 +186,7 @@
           </div>
           <p class="hint" id="api-state"></p>
           <details class="doc"><summary>Методы и пример</summary>
-<pre id="api-doc"></pre></details>
+<pre id="api-doc" translate="no"></pre></details>
           <div class="set-sub">
             <b>Скрипты</b>
             <p class="muted">Python-файлы в папке scripts. Внутри функция <code>run(page, context, profile, log)</code>, page и context: объекты Playwright. Запуск из меню профиля, массово или через API.</p>
@@ -231,6 +231,7 @@
 
         <div class="set-card">
           <h3><span data-icon="sun"></span>Внешний вид</h3>
+          <label class="field"><span>Язык интерфейса</span><select data-set="language"><option value="ru">Русский</option><option value="en">English</option></select></label>
           <label class="field"><span>Тема</span><select data-set="theme"><option value="dark">Тёмная</option><option value="light">Светлая</option><option value="system">Как в системе</option></select></label>
           <h4 class="sub-h">Горячие клавиши</h4>
           <div class="hotkeys">
@@ -276,6 +277,38 @@
           <div class="btn-row">
             <button class="btn btn-primary btn-sm" id="pw-save"><span data-icon="check"></span>Сохранить пароль</button>
             <button class="btn btn-ghost btn-sm" id="pw-remove" hidden>Убрать пароль</button>
+          </div>
+          <label class="toggle-row mk-row" id="mk-row"><div><b>Шифровать данные мастер-паролем</b>
+            <small>Логины, пароли, ключи 2FA, прокси и токены шифруются AES-256 ключом из пароля приложения, на любой ОС.
+              Без пароля их не прочитать даже с копией папки данных. Забудете пароль: эти данные не восстановить.</small></div>
+            <span class="toggle"><input type="checkbox" id="mk-toggle"><i></i></span></label>
+        </div>
+
+        <div class="set-card">
+          <h3><span data-icon="sync"></span>Синхронизация между ПК</h3>
+          <p class="muted small">Профили целиком (настройки, отпечаток, cookies, вход на сайты) через общую папку (сетевой диск, папка Dropbox
+            или Яндекс Диска) или WebDAV (Nextcloud, Яндекс Диск, Synology). В хранилище всё зашифровано ключом синхронизации.
+            Не запускайте один профиль на двух ПК одновременно: при изменениях с двух сторон побеждает более новое.</p>
+          <label class="field"><span>Хранилище</span><select id="cl-kind"><option value="">выключена</option><option value="folder">общая папка</option><option value="webdav">WebDAV</option></select></label>
+          <div id="cl-fields">
+            <label class="field"><span id="cl-path-label">Папка</span><input id="cl-path" placeholder="D:\Dropbox\anty"></label>
+            <div class="row2" id="cl-auth">
+              <label class="field"><span>Логин WebDAV</span><input id="cl-user" autocomplete="off"></label>
+              <label class="field"><span>Пароль WebDAV</span><input id="cl-pass" type="password" autocomplete="new-password"></label>
+            </div>
+            <label class="field"><span>Ключ синхронизации <small class="faint">(не короче 8 символов, одинаковый на всех ПК)</small></span>
+              <input id="cl-secret" type="password" autocomplete="new-password"></label>
+            <div class="row2">
+              <label class="field"><span>Синхронизировать</span><select id="cl-every"><option value="0">вручную</option><option value="15">каждые 15 минут</option>
+                <option value="60">каждый час</option><option value="360">каждые 6 часов</option></select></label>
+              <label class="field"><span>Имя этого ПК</span><input id="cl-device"></label>
+            </div>
+            <label class="check-row"><input type="checkbox" id="cl-onclose"> Отправлять профиль сразу после закрытия окна</label>
+          </div>
+          <div class="tg-state small" id="cl-state"></div>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" id="cl-save"><span data-icon="check"></span>Сохранить</button>
+            <button class="btn btn-ghost btn-sm" id="cl-now"><span data-icon="sync"></span>Синхронизировать сейчас</button>
           </div>
         </div>
 
@@ -827,6 +860,7 @@
 
 <div class="menu" id="row-menu" hidden></div>
 <div class="toasts" id="toasts"></div>
+<script src="i18n.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -33,7 +33,8 @@ def selftest() -> int:
                 "maxminddb", "socks", "app.api", "app.localapi", "app.backup", "app.updater",
                 "app.scripts", "app.secure", "app.fpconfig", "app.warmup", "app.windows",
                 "app.scheduler", "app.sync", "app.totp", "app.scenarios",
-                "app.netinfo", "app.telegram"):
+                "app.netinfo", "app.telegram", "app.cloudsync",
+                "cryptography.hazmat.primitives.ciphers.aead"):
         importlib.import_module(mod)
     from playwright._impl._driver import compute_driver_executable
 

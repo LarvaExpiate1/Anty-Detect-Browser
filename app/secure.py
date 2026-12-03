@@ -5,6 +5,10 @@ the data can only be decrypted by the same Windows user on the same PC, so copyi
 the profiles folder to another machine does not reveal them. Profile export (.zip)
 writes plain text on purpose: it is meant to be moved to another PC.
 On other systems the values are stored as is.
+
+Master password encryption (optional, any OS): secrets are encrypted with AES-256-GCM under
+a key derived from the app password (scrypt). Until the password is entered the values stay
+sealed ("mk1:..."), are never decrypted and are written back unchanged, so nothing is lost.
 """
 from __future__ import annotations
 
@@ -13,8 +17,11 @@ import hashlib
 import hmac
 import os
 import sys
+from typing import Optional
 
 PREFIX = "dpapi:"
+MK_PREFIX = "mk1:"
+_master: Optional[bytes] = None      # AES key while the master password is entered
 
 
 if sys.platform == "win32":
@@ -56,9 +63,57 @@ else:  # pragma: no cover - not used outside Windows
     AVAILABLE = False
 
 
+# ----------------------------------------------------------------- master password key
+def master_supported() -> bool:
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: F401
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def derive_key(password: str, salt_hex: str) -> bytes:
+    return hashlib.scrypt(password.encode("utf-8"), salt=bytes.fromhex(salt_hex), n=2 ** 14, r=8, p=1,
+                          dklen=32, maxmem=64 * 1024 * 1024)
+
+
+def new_salt() -> str:
+    return os.urandom(16).hex()
+
+
+def set_master(key: Optional[bytes]) -> None:
+    global _master
+    _master = key
+
+
+def master_active() -> bool:
+    return _master is not None
+
+
+def sealed(text: str) -> bool:
+    return bool(text) and text.startswith(MK_PREFIX)
+
+
+def encrypt_bytes(data: bytes, key: bytes, aad: bytes = b"anty") -> bytes:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    nonce = os.urandom(12)
+    return nonce + AESGCM(key).encrypt(nonce, data, aad)
+
+
+def decrypt_bytes(blob: bytes, key: bytes, aad: bytes = b"anty") -> bytes:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    return AESGCM(key).decrypt(blob[:12], blob[12:], aad)
+
+
 def protect(text: str) -> str:
-    """Encrypt a secret for storage. Empty strings and non-Windows systems: unchanged."""
-    if not text or not AVAILABLE or text.startswith(PREFIX):
+    """Encrypt a secret for storage: master key if set, else DPAPI (Windows), else unchanged."""
+    if not text or text.startswith((PREFIX, MK_PREFIX)):
+        return text
+    if _master is not None:
+        return MK_PREFIX + base64.b64encode(encrypt_bytes(text.encode("utf-8"), _master)).decode("ascii")
+    if not AVAILABLE:
         return text
     try:
         return PREFIX + base64.b64encode(_protect(text.encode("utf-8"))).decode("ascii")
@@ -67,6 +122,13 @@ def protect(text: str) -> str:
 
 
 def unprotect(text: str) -> str:
+    if text and text.startswith(MK_PREFIX):
+        if _master is None:
+            return text          # sealed until the master password is entered
+        try:
+            return decrypt_bytes(base64.b64decode(text[len(MK_PREFIX):]), _master).decode("utf-8")
+        except Exception:  # noqa: BLE001  wrong key: keep it sealed, never overwrite with ""
+            return text
     if not text or not text.startswith(PREFIX):
         return text
     if not AVAILABLE:

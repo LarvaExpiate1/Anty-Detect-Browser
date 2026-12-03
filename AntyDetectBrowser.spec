@@ -4,7 +4,7 @@ import sys
 from PyInstaller.utils.hooks import collect_all
 
 datas = [("app/web", "app/web"), ("assets/icon.ico", "assets")]
-binaries, hiddenimports = [], ["app.api", "socks", "maxminddb"]
+binaries, hiddenimports = [], ["app.api", "socks", "maxminddb", "cryptography.hazmat.primitives.ciphers.aead"]
 # stdlib modules that user automation scripts (<data>/scripts/*.py) commonly import
 hiddenimports += ["csv", "random", "string", "secrets", "statistics", "itertools", "collections",
                   "datetime", "zoneinfo", "calendar", "uuid", "hashlib", "base64", "urllib.request",
