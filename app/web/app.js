@@ -2076,7 +2076,7 @@ function bind() {
 }
 
 /* ---------------------------------------------------------------- boot */
-const UI_VERSION = "1.3.0";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
+const UI_VERSION = "1.4.0";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
 /* ---------------------------------------------------------------- 1.0: custom fields, templates, table import */
 async function loadMeta() {
   [S.fields, S.templates] = await Promise.all([call("list_custom_fields"), call("list_templates")]);

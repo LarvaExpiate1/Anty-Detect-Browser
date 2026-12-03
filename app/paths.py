@@ -2,6 +2,8 @@
 
 Source checkout: data next to the code (profiles/, proxies.json …).
 Installed .exe:  data in %LOCALAPPDATA%\\AntyDetectBrowser (Program Files is read-only).
+macOS app:       ~/Library/Application Support/RRK Browser
+Linux build:     ~/.local/share/rrk-browser
 """
 from __future__ import annotations
 
@@ -18,6 +20,10 @@ def _data_dir() -> Path:
     if os.environ.get("ANTY_DATA_DIR"):
         return Path(os.environ["ANTY_DATA_DIR"])
     if FROZEN:
+        if sys.platform == "darwin":
+            return Path.home() / "Library" / "Application Support" / "RRK Browser"
+        if sys.platform != "win32":
+            return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "rrk-browser"
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return Path(base) / "AntyDetectBrowser"
     return Path(__file__).resolve().parent.parent

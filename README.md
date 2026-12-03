@@ -13,6 +13,8 @@
 [![Downloads](https://img.shields.io/github/downloads/LarvaExpiate1/Anty-Detect-Browser/total?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9&color=ec4899)](https://github.com/LarvaExpiate1/Anty-Detect-Browser/releases)
 [![Build](https://img.shields.io/github/actions/workflow/status/LarvaExpiate1/Anty-Detect-Browser/build.yml?branch=main&label=%D1%81%D0%B1%D0%BE%D1%80%D0%BA%D0%B0)](https://github.com/LarvaExpiate1/Anty-Detect-Browser/actions)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4)
+![macOS](https://img.shields.io/badge/macOS-11%2B%20(Apple%20Silicon)-555)
+![Linux](https://img.shields.io/badge/Linux-x64-f59e0b)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22c55e)](LICENSE)
 
@@ -190,7 +192,7 @@
 
 ## 📦 Установка
 
-### Установщик (рекомендуется)
+### Windows: установщик
 
 1. Скачайте `RRK-Browser-Setup-x.y.z.exe` со страницы [Releases](https://github.com/LarvaExpiate1/Anty-Detect-Browser/releases/latest).
 2. Запустите его.
@@ -200,14 +202,47 @@
 
 Профили и настройки хранятся в `%LOCALAPPDATA%\AntyDetectBrowser` и переживают обновления. Новая версия ставится поверх старой прямо из приложения.
 
+### macOS (Apple Silicon)
+
+1. Скачайте `RRK-Browser-macOS-arm64-x.y.z.zip`, распакуйте и перетащите **RRK Browser** в «Программы».
+2. Приложение не подписано сертификатом Apple, поэтому первый раз откройте его так: правый клик → «Открыть» → «Открыть».
+   Если macOS пишет «повреждено», выполните в Терминале:
+   ```bash
+   xattr -cr "/Applications/RRK Browser.app"
+   ```
+3. Профили хранятся в `~/Library/Application Support/RRK Browser`.
+
+На Mac с Intel запускайте из исходников (ниже).
+
+### Linux (x64)
+
+1. Скачайте `RRK-Browser-Linux-x64-x.y.z.tar.gz` и распакуйте.
+2. Выполните `./install.sh` в распакованной папке: приложение появится в меню и в команде `rrk-browser`.
+   Права root не нужны; удалить можно командой `./install.sh --remove`.
+3. Профили хранятся в `~/.local/share/rrk-browser`.
+
+Окно работает на Qt. В обычном десктопе (Ubuntu, Mint, Fedora, Debian с GNOME или KDE) всё нужное уже есть.
+
+Пароли и ключи 2FA на macOS и Linux шифруются ключом пользователя. Он лежит отдельно от папки данных, поэтому копия профилей или бэкап не раскрывают пароли.
+Раскладка окон сеткой пока работает только в Windows.
+
 ### Из исходников
 
-Нужен [Python 3.10+](https://www.python.org/downloads/) с галочкой **Add python.exe to PATH**.
+Нужен [Python 3.10+](https://www.python.org/downloads/). На Windows при установке поставьте галочку **Add python.exe to PATH**.
 
 ```bat
 tools\install.bat      :: виртуальное окружение, зависимости и браузер Camoufox
 tools\run.bat          :: запуск
 tools\run-debug.bat    :: запуск с консолью и подробным логом
+```
+
+macOS и Linux:
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt            # на Linux ещё: pip install "pywebview[qt]"
+python -m camoufox fetch
+python main.py
 ```
 
 ## 🤖 Автоматизация

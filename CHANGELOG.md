@@ -2,6 +2,17 @@
 
 Все заметные изменения RRK Browser (раньше Anty Detect Browser).
 
+## 1.4.0
+
+- 🍎 **Версия для macOS** (Apple Silicon): `RRK-Browser-macOS-arm64-x.y.z.zip` с приложением `RRK Browser.app`. Данные лежат в `~/Library/Application Support/RRK Browser`.
+- 🐧 **Версия для Linux** (x64): `RRK-Browser-Linux-x64-x.y.z.tar.gz` с окном на Qt.
+  - `install.sh` добавляет пункт в меню и команду `rrk-browser`, root не нужен.
+  - Данные лежат в `~/.local/share/rrk-browser`.
+- 🔐 На macOS и Linux пароли, ключи 2FA и логины прокси теперь шифруются (AES-256-GCM).
+  - Ключ пользователя лежит вне папки данных, поэтому копия профилей или бэкап не раскрывают секреты.
+- Защита от второго запуска на macOS и Linux.
+- CI собирает и проверяет все три версии, а релиз публикует сразу три файла.
+
 ## 1.3.0
 
 - 🍪 **Cookies при создании профиля.** В окне профиля на вкладке «Аккаунт» можно вставить cookies (JSON, Netscape cookies.txt, `name=value`) или выбрать файл.

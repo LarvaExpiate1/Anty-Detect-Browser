@@ -6,6 +6,7 @@ from pathlib import Path
 
 # app.paths reads the data dir at import time: point it at a temp folder before anything imports app
 os.environ["ANTY_DATA_DIR"] = tempfile.mkdtemp(prefix="anty-tests-")
+os.environ.setdefault("ANTY_KEY_FILE", os.path.join(tempfile.mkdtemp(prefix="anty-key-"), "secret.key"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest  # noqa: E402

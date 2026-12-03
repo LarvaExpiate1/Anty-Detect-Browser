@@ -1,4 +1,4 @@
-"""RRK Browser: profile manager window (pywebview + Edge WebView2 on Windows)."""
+"""RRK Browser: profile manager window (pywebview: Edge WebView2 on Windows, WebKit on macOS, Qt on Linux)."""
 import sys
 
 from app import paths
@@ -35,6 +35,14 @@ def _redirect_output() -> None:
 
 def _single_instance() -> bool:
     if sys.platform != "win32":
+        import fcntl
+
+        _single_instance.fh = open(paths.DATA_DIR / ".instance.lock", "w")  # noqa: SIM115  held while running
+        try:
+            fcntl.flock(_single_instance.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("RRK Browser is already running")
+            return False
         return True
     import ctypes
 

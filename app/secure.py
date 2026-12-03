@@ -4,7 +4,7 @@ Proxy strings (they carry logins and passwords) are encrypted on disk with Windo
 the data can only be decrypted by the same Windows user on the same PC, so copying
 the profiles folder to another machine does not reveal them. Profile export (.zip)
 writes plain text on purpose: it is meant to be moved to another PC.
-On other systems the values are stored as is.
+On macOS and Linux a random per-user key outside the data folder plays the DPAPI role.
 
 Master password encryption (optional, any OS): secrets are encrypted with AES-256-GCM under
 a key derived from the app password (scrypt). Until the password is entered the values stay
@@ -59,8 +59,50 @@ if sys.platform == "win32":
         return _call(_crypt32.CryptUnprotectData, data)
 
     AVAILABLE = True
-else:  # pragma: no cover - not used outside Windows
-    AVAILABLE = False
+else:
+    # macOS / Linux: no DPAPI. Secrets are encrypted with AES-256-GCM under a random key kept in the
+    # user's config folder (outside the data folder, readable only by this user), so a copy of the
+    # data folder, a backup or a synced profile does not carry readable passwords.
+    def _key_file():
+        from pathlib import Path
+
+        if os.environ.get("ANTY_KEY_FILE"):
+            return Path(os.environ["ANTY_KEY_FILE"])
+        if sys.platform == "darwin":
+            base = Path.home() / "Library" / "Preferences" / "RRK Browser"   # the data lives in Application Support
+        else:
+            base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "rrk-browser"
+        return base / "secret.key"
+
+    _LOCAL_KEY: Optional[bytes] = None
+
+    def _local_key() -> bytes:
+        global _LOCAL_KEY
+        if _LOCAL_KEY is None:
+            f = _key_file()
+            if f.exists() and len(f.read_bytes()) == 32:
+                _LOCAL_KEY = f.read_bytes()
+            else:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                key = os.urandom(32)
+                fd = os.open(str(f), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(key)
+                _LOCAL_KEY = key
+        return _LOCAL_KEY
+
+    def _protect(data: bytes) -> bytes:
+        return encrypt_bytes(data, _local_key(), b"rrk-local")
+
+    def _unprotect(data: bytes) -> bytes:
+        return decrypt_bytes(data, _local_key(), b"rrk-local")
+
+    try:
+        import cryptography.hazmat.primitives.ciphers.aead  # noqa: F401
+
+        AVAILABLE = True
+    except ImportError:  # pragma: no cover
+        AVAILABLE = False
 
 
 # ----------------------------------------------------------------- master password key

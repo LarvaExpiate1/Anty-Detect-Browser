@@ -1,4 +1,4 @@
-name: Build Windows installer
+name: Build Windows, macOS and Linux
 
 on:
   push:
@@ -11,8 +11,10 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  windows:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -61,31 +63,132 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: RRK-Browser-Setup-${{ steps.ver.outputs.version }}
+          name: windows
           path: dist/RRK-Browser-Setup-*.exe
           if-no-files-found: error
 
-      # A push to main with a version that has no release yet publishes it (and creates the tag),
-      # so bumping __version__ in app/__init__.py is all a release needs. Pushing a v* tag also works.
+  macos:
+    runs-on: macos-latest   # Apple Silicon (arm64)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pillow pytest
+
+      - name: Run tests
+        run: python -m pytest -q tests
+
+      - name: Build app (PyInstaller)
+        run: pyinstaller --noconfirm AntyDetectBrowser.spec
+
+      - name: Self-test the built app
+        run: |
+          export ANTY_DATA_DIR="$RUNNER_TEMP/anty-selftest"
+          "dist/RRK Browser.app/Contents/MacOS/AntyDetectBrowser" --selftest || { cat "$ANTY_DATA_DIR/app.log"; exit 1; }
+          cat "$ANTY_DATA_DIR/app.log"
+
+      - name: Pack .app into a zip
+        run: |
+          v=$(python -c 'import app; print(app.__version__)')
+          mkdir -p out
+          ditto -c -k --sequesterRsrc --keepParent "dist/RRK Browser.app" "out/RRK-Browser-macOS-arm64-$v.zip"
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: out/*.zip
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-22.04   # older glibc: the build then runs on more distributions
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: System libraries for the Qt window
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libnss3 libgbm1
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller "pywebview[qt]" pytest
+
+      - name: Run tests
+        run: python -m pytest -q tests
+
+      - name: Build app (PyInstaller)
+        run: pyinstaller --noconfirm AntyDetectBrowser.spec
+
+      - name: Self-test the built app
+        run: |
+          export ANTY_DATA_DIR="$RUNNER_TEMP/anty-selftest"
+          dist/AntyDetectBrowser/AntyDetectBrowser --selftest || { cat "$ANTY_DATA_DIR/app.log"; exit 1; }
+          cat "$ANTY_DATA_DIR/app.log"
+
+      - name: Pack into tar.gz
+        run: |
+          v=$(python -c 'import app; print(app.__version__)')
+          cp assets/icon.png dist/AntyDetectBrowser/rrk-browser.png
+          cp installer/linux/install.sh dist/AntyDetectBrowser/install.sh
+          chmod +x dist/AntyDetectBrowser/install.sh
+          mkdir -p out
+          tar -C dist -czf "out/RRK-Browser-Linux-x64-$v.tar.gz" AntyDetectBrowser
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: out/*.tar.gz
+          if-no-files-found: error
+
+  # A push to main with a version that has no release yet publishes it (and creates the tag),
+  # so bumping __version__ in app/__init__.py is all a release needs. Pushing a v* tag also works.
+  release:
+    needs: [windows, macos, linux]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
       - name: Is this version released?
         id: rel
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "v${{ steps.ver.outputs.version }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+          v="${{ needs.windows.outputs.version }}"
+          if [ "${{ github.ref }}" != "refs/heads/main" ] && [[ "${{ github.ref }}" != refs/tags/v* ]]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          elif gh release view "v$v" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             echo "publish=false" >> "$GITHUB_OUTPUT"
           else
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - uses: actions/download-artifact@v4
+        if: steps.rel.outputs.publish == 'true'
+        with:
+          path: files
+          merge-multiple: true
+
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v') || steps.rel.outputs.publish == 'true'
+        if: steps.rel.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.ver.outputs.version }}
+          tag_name: v${{ needs.windows.outputs.version }}
           target_commitish: ${{ github.sha }}
-          name: RRK Browser ${{ steps.ver.outputs.version }}
-          files: dist/RRK-Browser-Setup-*.exe
+          name: RRK Browser ${{ needs.windows.outputs.version }}
+          files: files/*
           generate_release_notes: true
