@@ -2,7 +2,7 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
-#define AppName "Anty Detect Browser"
+#define AppName "RRK Browser"
 #define AppExe "AntyDetectBrowser.exe"
 
 [Setup]
@@ -19,7 +19,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\dist
-OutputBaseFilename=AntyDetectBrowser-Setup-{#AppVersion}
+OutputBaseFilename=RRK-Browser-Setup-{#AppVersion}
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 Compression=lzma2/ultra64

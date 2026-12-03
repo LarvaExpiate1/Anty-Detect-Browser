@@ -1,2 +1,2 @@
-"""Personal antidetect browser built on Camoufox."""
-__version__ = "0.9.0"
+"""RRK Browser: antidetect browser built on Camoufox."""
+__version__ = "0.9.1"

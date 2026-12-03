@@ -646,6 +646,7 @@ async function loadProxies() {
       <td class="muted">${x.profiles}${x.source ? `<div class="small faint" title="Из источника">${icon("download")}${esc((S.sources.find((s) => s.id === x.source) || {}).name || "источник")}</div>` : ""}</td>
       <td class="actions">
         <button class="btn btn-sm btn-ghost" data-pxcheck>${icon("activity")}Проверить</button>
+        <button class="icon-btn" data-pxedit title="Изменить">${icon("edit")}</button>
         <button class="icon-btn" data-pxdel title="Удалить">${icon("trash")}</button>
       </td>
     </tr>`).join("");
@@ -1689,6 +1690,16 @@ function bind() {
     const id = tr.dataset.pid;
     if (e.target.closest("[data-pcheck]")) { e.target.checked ? S.selectedPx.add(id) : S.selectedPx.delete(id); return loadProxies(); }
     if (e.target.closest("[data-pxcheck]")) { await call("check_proxies", [id]); return loadProxies(); }
+    if (e.target.closest("[data-pxedit]")) {
+      const x = S.proxies.find((p) => p.id === id); if (!x) return;
+      const text = await promptBox("Изменить прокси", x.profiles
+        ? `Профили с этим прокси (${x.profiles}) тоже получат новый. У запущенных он начнёт работать со следующего запуска.`
+        : "Форматы: host:port:user:pass, user:pass@host:port, socks5://user:pass@host:port", x.url, "Сохранить");
+      if (text === null || text === x.url) return;
+      const r = await call("update_proxy", id, text, x.scheme);
+      if (!r.ok) toast(r.error, "err"); else { toast(r.profiles ? `Прокси изменён, профилей обновлено: ${r.profiles}` : "Прокси изменён"); await loadProxies(); loadProfiles(); }
+      return;
+    }
     if (e.target.closest("[data-pxdel]")) {
       if (await confirmBox("Удалить прокси из списка?", "Профили, которые его используют, сохранят свои настройки.")) { await call("delete_proxies", [id]); loadProxies(); }
     }
@@ -1905,10 +1916,16 @@ function bind() {
 }
 
 /* ---------------------------------------------------------------- boot */
+const UI_VERSION = "0.9.1";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
 async function boot() {
   api = window.pywebview.api;
   const info = await call("app_info");
   $("#version").textContent = `v${info.version}`;
+  if (info.version !== UI_VERSION) {  // WebView served a cached page from another version
+    $("#stale-text").textContent = `Окно показывает интерфейс версии ${UI_VERSION}, а программа ${info.version}. Нажмите «Обновить окно», а если не поможет, перезапустите программу.`;
+    $("#stale-banner").hidden = false;
+    $("#stale-reload").onclick = () => { location.replace(location.pathname + "?v=" + info.version + "&t=" + Date.now()); };
+  }
   S.colors = info.colors;
   S.native = !!info.native;
   try { $("#tz-list").innerHTML = Intl.supportedValuesOf("timeZone").map((z) => `<option value="${z}">`).join(""); } catch (_) { /* old engine */ }

@@ -93,7 +93,7 @@ class BrowserSession(threading.Thread):
         self.replace_proxy = replace_proxy
         self.scenario = scenario
         self.set_status = set_status
-        self._stop = threading.Event()
+        self._halt = threading.Event()
         self._commands: "queue.Queue[Tuple[str, Dict[str, Any], Future]]" = queue.Queue()
         self.ready = threading.Event()        # set once the browser window is up
         self.error: Optional[str] = None
@@ -103,7 +103,7 @@ class BrowserSession(threading.Thread):
         self.sync_follower = None             # sync.Follower while it repeats the leader's actions
 
     def stop(self) -> None:
-        self._stop.set()
+        self._halt.set()
 
     # ---- commands from other threads (UI, local API): run in this thread, Playwright is not thread-safe
     def command(self, cmd: str, /, timeout: Optional[float] = 60, **kwargs: Any) -> Any:
@@ -219,7 +219,7 @@ class BrowserSession(threading.Thread):
             print(f"[{self.profile.name}] {name}: {text}")
             self.on_status(pid, f"работает · {name}: {text}"[:200])
 
-        runner = Runner(ctx, info, log, self._stop,
+        runner = Runner(ctx, info, log, self._halt,
                         set_status=(lambda st: self.set_status(pid, st)) if self.set_status else None,
                         on_error=scn.get("on_error", "stop"))
         try:
@@ -229,7 +229,7 @@ class BrowserSession(threading.Thread):
             raise
         self.on_status(pid, f"работает · сценарий {name} выполнен: шагов {n}")
         if runner.closed:
-            self._stop.set()
+            self._halt.set()
         return n
 
     def _run_warmup(self, ctx, opts: Dict[str, Any]) -> int:
@@ -237,7 +237,7 @@ class BrowserSession(threading.Thread):
 
         pid = self.profile.id
         n = run_warmup(ctx, opts.get("sites") or [], lambda t: self.on_status(pid, f"работает · {t}"[:200]),
-                       self._stop, float(opts.get("per_site") or 25), int(opts.get("count") or 8))
+                       self._halt, float(opts.get("per_site") or 25), int(opts.get("count") or 8))
         self.on_status(pid, f"работает · прогрев завершён: {n} сайтов")
         return n
 
@@ -284,7 +284,7 @@ class BrowserSession(threading.Thread):
             except Exception as exc:  # noqa: BLE001
                 err = f"прокси не отвечает ({str(exc).splitlines()[0][:150]})"
                 new_url = self.replace_proxy(self.profile.id, proxy.url()) if self.replace_proxy and tried < 5 else ""
-                if not new_url or self._stop.is_set():
+                if not new_url or self._halt.is_set():
                     raise ConnectionError(err) from None
                 tried += 1
                 proxy = parse_proxy(new_url)
@@ -310,7 +310,7 @@ class BrowserSession(threading.Thread):
             if not ip and self.profile.geoip and fpconfig.needs_own_geo(fpconfig.normalize(self.profile.fp)):
                 self.on_status(self.profile.id, "определяю IP…")
                 ip = lookup_exit_ip(proxy, timeout=10, attempts=2)
-            if self._stop.is_set():
+            if self._halt.is_set():
                 return
             port = 0
             if proxy and proxy.scheme == "socks5" and proxy.has_auth:
@@ -348,7 +348,7 @@ class BrowserSession(threading.Thread):
                     except Exception:  # noqa: BLE001  already reported in the status
                         pass
                 tick = 0
-                while not closed.is_set() and not self._stop.is_set():
+                while not closed.is_set() and not self._halt.is_set():
                     self._drain(ctx)
                     leader = self.sync_leader
                     if leader is not None:

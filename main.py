@@ -1,7 +1,28 @@
-"""Anty Detect Browser: profile manager window (pywebview + Edge WebView2 on Windows)."""
+"""RRK Browser: profile manager window (pywebview + Edge WebView2 on Windows)."""
 import sys
 
 from app import paths
+
+
+def _clear_stale_webview_cache() -> None:
+    """After an update WebView2 may keep serving the old index.html/app.js from its HTTP cache:
+    drop the cache (not cookies or localStorage) once per new version."""
+    import shutil
+
+    from app import __version__
+
+    root = paths.DATA_DIR / "webview"
+    marker = root / "ui_version.txt"
+    try:
+        if marker.exists() and marker.read_text(encoding="utf-8").strip() == __version__:
+            return
+        for d in root.glob("**/Default"):
+            for name in ("Cache", "Code Cache", "GPUCache", "Service Worker"):
+                shutil.rmtree(d / name, ignore_errors=True)
+        root.mkdir(parents=True, exist_ok=True)
+        marker.write_text(__version__, encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _redirect_output() -> None:
@@ -20,7 +41,7 @@ def _single_instance() -> bool:
     kernel32 = ctypes.windll.kernel32
     _single_instance.handle = kernel32.CreateMutexW(None, False, "AntyDetectBrowser.SingleInstance")
     if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
-        ctypes.windll.user32.MessageBoxW(None, "Anty Detect Browser уже запущен.", "Anty Detect Browser", 0x40)
+        ctypes.windll.user32.MessageBoxW(None, "RRK Browser уже запущен.", "RRK Browser", 0x40)
         return False
     return True
 
@@ -59,9 +80,10 @@ def main() -> None:
 
     from app.api import Api
 
+    _clear_stale_webview_cache()
     api = Api()
     window = webview.create_window(
-        "Anty Detect Browser",
+        "RRK Browser",
         url=str(paths.WEB_DIR / "index.html"),
         js_api=api,
         width=1320,
@@ -80,7 +102,7 @@ def main() -> None:
             import ctypes  # native dialog: safe to call from the closing handler
 
             answer = ctypes.windll.user32.MessageBoxW(
-                None, f"Запущено браузеров: {n}. Закрыть их и выйти?", "Anty Detect Browser", 0x04 | 0x20)
+                None, f"Запущено браузеров: {n}. Закрыть их и выйти?", "RRK Browser", 0x04 | 0x20)
             if answer != 6:  # IDYES
                 return False
         api.shutdown()

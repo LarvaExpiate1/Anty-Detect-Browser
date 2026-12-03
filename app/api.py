@@ -1387,6 +1387,34 @@ class Api:
             self._proxies.update(it["id"], status="error", error=str(exc)[:160], checked=now,
                                  fail_count=int(it.get("fail_count") or 0) + 1)
 
+    def update_proxy(self, pid: str, text: str, default_type: str = "http") -> Dict[str, Any]:
+        """Change a saved proxy; profiles that use it get the new one too."""
+        try:
+            info = parse_proxy(text, default_type if default_type in ("http", "socks5", "socks4") else "http")
+        except ValueError as exc:
+            return _err(str(exc))
+        if not info:
+            return _err("Введите прокси")
+        new = info.url()
+        with self._lock:
+            items = self._proxies.all()
+            cur = next((it for it in items if it["id"] == pid), None)
+            if not cur:
+                return _err("Прокси не найден")
+            if any(it["url"] == new and it["id"] != pid for it in items):
+                return _err("Такой прокси уже есть в списке")
+            old = cur["url"]
+            self._proxies.update(pid, url=new, status="", ip="", country="", timezone="", error="", checked="",
+                                 ms=0, isp="", kind="", flagged=False)
+            n = 0
+            for p in self._profiles.all():
+                if p.proxy == old:
+                    p.proxy = new
+                    self._profiles.save(p)
+                    p.log_event("proxy", f"Прокси изменён на {info.host}:{info.port}")
+                    n += 1
+        return _ok(profiles=n)
+
     def delete_proxies(self, ids: List[str]) -> Dict[str, Any]:
         self._proxies.delete(ids)
         return _ok()
@@ -1687,7 +1715,7 @@ class Api:
     def tg_test(self) -> Dict[str, Any]:
         if not self._settings.get("tg_chat"):
             return _err("Чат ещё не привязан: отправьте боту /start с кодом")
-        ok = self._bot.send("✅ Anty Detect: проверка связи")
+        ok = self._bot.send("✅ RRK Browser: проверка связи")
         return _ok() if ok else _err(self._bot.error or "Не отправилось")
 
     def _tg_command(self, cmd: str, arg: str) -> Any:

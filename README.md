@@ -1,4 +1,6 @@
-# Anty Detect Browser
+# RRK Browser
+
+*Rarity antidetect: редкий браузер для мультиаккаунтинга на Camoufox.*
 
 Личный антидетект-браузер для Windows в духе Dolphin Anty / GoLogin: у каждого профиля свой
 отпечаток, свои cookies и свой прокси. Профили полностью изолированы и ничем друг с другом не
