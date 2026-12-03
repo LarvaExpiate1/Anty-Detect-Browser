@@ -423,7 +423,25 @@ const I18N_EN = {
   "Миниатюры окон": "Window thumbnails",
   "Раз в полминуты сохранять маленький снимок окна профиля: виден при наведении на значок профиля и в «Обзоре»": "Save a small snapshot of the profile window every 30 seconds: shown when hovering the profile icon and in the \"Overview\"",
   "ротация прокси": "proxy rotation",
-  "Страна": "Country"
+  "Страна": "Country",
+  // ---- 1.2: Chromium engine
+  "Движок браузера": "Browser engine",
+  "Firefox, подмена внутри движка. Рекомендуется": "Firefox, spoofing inside the engine. Recommended",
+  "Ваш Chrome или Edge, подмена на уровне JS": "Your Chrome or Edge, spoofing at the JS level",
+  "Откроется": "Opens",
+  "с этого компьютера.": "from this computer.",
+  "Chrome или Edge не найден. Установите один из них или укажите путь в Настройках.": "Chrome or Edge not found. Install one of them or set the path in Settings.",
+  "Маскировка слабее, чем у Camoufox: подменяются User-Agent и client hints, экран, ядра, память, видеокарта (WebGL), шум canvas и звука, часовой пояс, язык, геолокация и WebRTC, но внимательный сайт может увидеть настоящие шрифты и рендеринг. Расширения Firefox здесь не подключаются.": "Masking is weaker than Camoufox: the User-Agent and client hints, screen, cores, memory, GPU (WebGL), canvas and audio noise, timezone, language, geolocation and WebRTC are spoofed, but a careful site can see the real fonts and rendering. Firefox extensions are not loaded here.",
+  "ОС отпечатка отличается от этого компьютера": "The fingerprint OS differs from this computer",
+  "часть признаков выдаст настоящую ОС. Для Chromium лучше выбрать": "some signals will reveal the real OS. For Chromium better choose",
+  "Экран, видеокарта, ядра и память для Chromium будут выбраны при сохранении и не будут меняться между запусками.": "The screen, GPU, cores and memory for Chromium are picked on save and don't change between launches.",
+  "Движок Chromium: ваш Chrome или Edge": "Chromium engine: your Chrome or Edge",
+  "Chrome или Edge для профилей Chromium": "Chrome or Edge for Chromium profiles",
+  "(пусто: найти самому)": "(empty: find automatically)",
+  "Найден:": "Found:",
+  "Chrome или Edge не найден": "Chrome or Edge not found",
+  "Не найден Chrome или Edge: установите один из них или укажите путь в Настройках": "Chrome or Edge not found: install one of them or set the path in Settings",
+  "движок": "engine"
 };
 
 const I18N = (() => {

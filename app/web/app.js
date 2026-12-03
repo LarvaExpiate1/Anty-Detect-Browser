@@ -272,6 +272,7 @@ function renderProfiles() {
         <div><div class="pname-title-row"><span class="pnum" title="Номер профиля: по нему можно искать и управлять из Telegram">#${p.num}</span><span class="pname-title" data-edit translate="no">${esc(p.name)}</span>
           <button class="star ${p.pinned ? "on" : ""}" data-pin title="${p.pinned ? "Открепить" : "Закрепить сверху"}">${icon("star")}</button>
           ${p.has_totp ? `<button class="star totp-btn" data-totp title="Скопировать код 2FA">${icon("shield")}</button>` : ""}
+          ${p.engine === "chromium" ? `<span class="eng-chip" title="Движок Chromium: ваш Chrome или Edge">Chromium</span>` : ""}
           ${statusBadge(p)}</div>
         ${p.tags.length ? `<div class="tags">${p.tags.map((t) => `<span class="tag" style="${tagStyle(t)}" translate="no">${esc(t)}</span>`).join("")}</div>` : ""}</div></div></td>
       <td>${statusChip(p)}</td>
@@ -510,7 +511,7 @@ function setColor(c) {
   S.form.color = c;
   $("#colors").innerHTML = S.colors.map((x) => `<button type="button" data-color="${x}" class="${x === c ? "active" : ""}" title="${x ? "" : "Без цвета"}" style="${x ? `background:${x};outline-color:${x}` : ""}">${x ? "" : icon("x")}</button>`).join("");
 }
-function setOs(os) { S.form.os = os; setSeg($("#os-cards"), "os", os); renderFp(); loadGpus(); }
+function setOs(os) { S.form.os = os; setSeg($("#os-cards"), "os", os); renderFp(); loadGpus(); renderEngine(); }
 
 /* ---- fingerprint parameters (tab "Параметры") */
 async function loadGpus() {
@@ -544,11 +545,26 @@ async function renderFp() {
   const card = $("#fp-card");
   const p = S.profiles.find((x) => x.id === S.editing);
   if (!p) {
+    if (S.form.engine === "chromium") { card.innerHTML = `<div class="fp-empty">Экран, видеокарта, ядра и память для Chromium будут выбраны при сохранении и не будут меняться между запусками.</div>`; $("#btn-regen").hidden = true; return; }
     card.innerHTML = `<div class="fp-empty">Уникальный отпечаток для ${OS_NAME[S.form.os]} будет сгенерирован при сохранении: User-Agent, экран, видеокарта (WebGL), ядра процессора, память, шрифты, голоса и медиаустройства. Он не будет меняться между запусками.</div>`;
     $("#btn-regen").hidden = true;
     return;
   }
   $("#btn-regen").hidden = false;
+  if (S.form.engine === "chromium") {
+    if (p.engine !== "chromium" || S.form.os !== p.os) {
+      card.innerHTML = `<div class="fp-empty">Экран, видеокарта, ядра и память для Chromium будут выбраны при сохранении и не будут меняться между запусками.</div>`;
+      $("#btn-regen").hidden = true;
+      return;
+    }
+    $("#btn-regen").hidden = true;
+    const c = await call("chromium_fingerprint", p.id);
+    if (!c.ok) { card.innerHTML = `<div class="fp-empty">${esc(c.error)}</div>`; return; }
+    card.innerHTML = [["User-Agent", c.userAgent], ["Платформа", c.platform], ["Экран", c.screen],
+      ["Процессор", `${c.cores} ${plural(c.cores, "ядро", "ядра", "ядер")}`], ["Память", `${c.memory} ГБ`], ["Видеокарта", c.gpu]]
+      .filter(([, v]) => v).map(([k, v]) => `<div class="fp-row"><span class="k">${k}</span><span class="v">${esc(v)}</span></div>`).join("");
+    return;
+  }
   if (S.form.os !== p.os) {
     card.innerHTML = `<div class="fp-empty">ОС изменена на ${OS_NAME[S.form.os]}: при сохранении будет сгенерирован новый отпечаток.</div>`;
     return;
@@ -601,6 +617,7 @@ async function openDrawer(id = null, tab = "main", preset = null) {
   else { setProxyMode("new"); $("#proxy-input").value = p.proxy; }
   fillRotation(p);
   switchTab(tab);
+  S.form.engine = p.engine || "camoufox";
   setOs(p.os);
   $("#drawer-overlay").hidden = false;
   setTimeout(() => f.name.focus(), 50);
@@ -622,7 +639,7 @@ function formData() {
     change_ip_url: S.form.proxyMode === "none" ? "" : f.change_ip_url.value.trim(), color: S.form.color,
     restore_tabs: f.restore_tabs.checked, use_extensions: f.use_extensions.checked, economy: f.economy.checked,
     fp: collectFp(), status: f.status.value, login: f.login.value.trim(), password: f.password.value, totp: f.totp.value.trim(),
-    fields: collectCf(), ...rotationData(),
+    fields: collectCf(), ...rotationData(), engine: S.form.engine || "camoufox",
   };
 }
 async function saveProfile() {
@@ -898,6 +915,7 @@ async function loadSettings() {
   const st = S.settings = await call("get_settings");
   S.fields = st.custom_fields || []; S.templates = st.templates || [];
   renderCfEdit(S.fields); renderTplList();
+  chromiumInfo(true).then((i) => { const b = i.browsers || []; $("#chromium-found").textContent = b.length ? `Найден: ${b.map((x) => `${x.name} ${x.version.split(".")[0]}`).join(", ")}` : "Chrome или Edge не найден"; });
   $("#search-engine").innerHTML = (st.search_engines || []).map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
   $$("[data-set]").forEach((el) => {
     const v = st[el.dataset.set];
@@ -2050,7 +2068,7 @@ function bind() {
 }
 
 /* ---------------------------------------------------------------- boot */
-const UI_VERSION = "1.1.0";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
+const UI_VERSION = "1.2.0";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
 /* ---------------------------------------------------------------- 1.0: custom fields, templates, table import */
 async function loadMeta() {
   [S.fields, S.templates] = await Promise.all([call("list_custom_fields"), call("list_templates")]);
@@ -2377,7 +2395,35 @@ function dashTip(e) {
   tip.style.top = `${b.top - tip.offsetHeight - 6}px`;
 }
 
+/* ---------------------------------------------------------------- 1.2: Chromium engine */
+async function chromiumInfo(force = false) {
+  if (!S.chromium || force) S.chromium = await call("chromium_browsers");
+  return S.chromium;
+}
+async function renderEngine() {
+  const eng = S.form.engine || "camoufox";
+  setSeg($("#engine-cards"), "engine", eng);
+  const note = $("#engine-note");
+  if (eng !== "chromium") { note.hidden = true; return; }
+  const info = await chromiumInfo();
+  if ((S.form.engine || "camoufox") !== "chromium") return;
+  const b = info.browsers?.[0];
+  const OS = { windows: "Windows", macos: "macOS", linux: "Linux" };
+  note.hidden = false;
+  note.className = `engine-note ${b ? "" : "bad"}`;
+  note.innerHTML = (b
+    ? `<p>${icon("check")} Откроется <b translate="no">${esc(b.name)}${b.version ? ` ${esc(b.version.split(".")[0])}` : ""}</b> с этого компьютера.</p>`
+    : `<p>${icon("alert")} Chrome или Edge не найден. Установите один из них или укажите путь в Настройках.</p>`) +
+    `<p class="small">Маскировка слабее, чем у Camoufox: подменяются User-Agent и client hints, экран, ядра, память, видеокарта (WebGL), шум canvas и звука, часовой пояс, язык, геолокация и WebRTC, но внимательный сайт может увидеть настоящие шрифты и рендеринг. Расширения Firefox здесь не подключаются.</p>` +
+    (S.form.os !== info.host_os ? `<p class="small warn-text">${icon("alert")} ОС отпечатка отличается от этого компьютера (${OS[info.host_os]}): часть признаков выдаст настоящую ОС. Для Chromium лучше выбрать ${OS[info.host_os]}.</p>` : "");
+}
+function setEngine(eng) {
+  S.form.engine = eng;
+  renderEngine(); renderFp();
+}
+
 function bindV11() {
+  $("#engine-cards").addEventListener("click", (e) => { const b = e.target.closest("[data-engine]"); if (b) setEngine(b.dataset.engine); });
   ["rot-mode", "rot-pool", "rot-country"].forEach((id) => $(`#${id}`).addEventListener(id === "rot-country" ? "input" : "change",
     () => renderRotation(S.profiles.find((x) => x.id === S.editing))));
   $("#be-rot-mode").addEventListener("change", renderBedit);

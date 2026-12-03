@@ -33,7 +33,7 @@ from .updater import Updater
 EDITABLE = {"name", "os", "proxy", "change_ip_url", "start_url", "notes", "tags", "color", "pinned",
             "locale", "geoip", "block_webrtc", "block_images", "restore_tabs", "use_extensions", "economy",
             "folder", "fp", "status", "login", "password", "totp", "fields",
-            "rotation", "rotation_hours", "rotation_pool", "rotation_country"}
+            "rotation", "rotation_hours", "rotation_pool", "rotation_country", "engine"}
 FIELD_NAMES = {"name": "название", "os": "ОС", "proxy": "прокси", "change_ip_url": "ссылка смены IP",
                "start_url": "стартовая страница", "notes": "заметка", "tags": "теги", "color": "цвет",
                "pinned": "закрепление", "locale": "язык", "geoip": "гео по IP", "block_webrtc": "WebRTC",
@@ -41,11 +41,11 @@ FIELD_NAMES = {"name": "название", "os": "ОС", "proxy": "прокси"
                "economy": "экономия памяти", "folder": "папка", "fp": "параметры отпечатка", "status": "статус",
                "login": "логин", "password": "пароль", "totp": "ключ 2FA", "fields": "свои поля",
                "rotation": "ротация прокси", "rotation_hours": "ротация прокси", "rotation_pool": "ротация прокси",
-               "rotation_country": "ротация прокси"}
+               "rotation_country": "ротация прокси", "engine": "движок"}
 # what a profile template keeps (not the account, the proxy, custom field values or the history)
 TEMPLATE_KEYS = ("os", "fp", "geoip", "block_webrtc", "block_images", "restore_tabs", "use_extensions", "economy",
                  "locale", "start_url", "tags", "color", "folder", "status", "notes",
-                 "rotation", "rotation_hours", "rotation_pool", "rotation_country")
+                 "rotation", "rotation_hours", "rotation_pool", "rotation_country", "engine")
 FIELD_TYPES = ("text", "number", "date", "url")
 # settings the UI may change (password, token and bookkeeping have their own methods)
 USER_SETTINGS = {"check_proxy_before_launch": bool, "api_enabled": bool, "api_port": int,
@@ -53,7 +53,7 @@ USER_SETTINGS = {"check_proxy_before_launch": bool, "api_enabled": bool, "api_po
                  "update_check": bool, "check_sites": list, "search_engine": str,
                  "proxy_autoreplace": bool, "warmup_sites": list, "warmup_count": int, "warmup_per_site": int,
                  "trash_days": int, "max_running": int, "theme": str, "sync_delay_max": int, "language": str,
-                 "thumbnails": bool}
+                 "thumbnails": bool, "chromium_path": str}
 # callable while the app is locked with a password
 JOURNAL_SCAN = 400  # journal entries per profile the overview reads
 UNLOCKED_METHODS = {"app_info", "unlock", "setup_status", "get_state", "running_count", "shutdown"}
@@ -428,6 +428,8 @@ class Api:
             raise ValueError("Ключ 2FA: нужен base32 (буквы A-Z и цифры 2-7) или ссылка otpauth://")
         if "fields" in d:
             d["fields"] = self._clean_fields(d["fields"])
+        if "engine" in d and d["engine"] not in ("camoufox", "chromium"):
+            raise ValueError("Движок: camoufox или chromium")
         if "rotation" in d and d["rotation"] not in ("", "launch", "hours"):
             raise ValueError("Ротация прокси: неизвестный режим")
         if "rotation_hours" in d:
@@ -782,7 +784,7 @@ class Api:
     def launch(self, ids: List[str], script: str = "", urls: Optional[List[str]] = None,
                headless: bool = False, warm: bool = False,
                scenario: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        if not self._setup.ready:
+        if not self._setup.ready and not all((p := self._profiles.get(i)) and p.engine == "chromium" for i in ids):
             return _err("Браузер ещё готовится: " + self._setup.message)
         kw = {"headless": headless, "script": script, "urls": urls, "warm": warm, "scenario": scenario}
         n = queued = 0
@@ -813,6 +815,7 @@ class Api:
             traceback.print_exc()
         if not self._launcher.launch(p, addons if p.use_extensions else [],
                                      thumbnails=bool(self._settings.get("thumbnails")),
+                                     chromium_path=str(self._settings.get("chromium_path") or ""),
                                      check_proxy_first=bool(self._settings.get("check_proxy_before_launch")),
                                      headless=kw.get("headless", False), script=kw.get("script", ""),
                                      extra_urls=kw.get("urls"), scenario=kw.get("scenario"),
@@ -878,6 +881,31 @@ class Api:
         probe = Profile(name="x", rotation_pool=str(pool or ""), rotation_country=str(country or "").strip().upper()[:2])
         items = self._rotation_pool(probe)
         return _ok(count=len(items), unchecked=sum(1 for it in self._proxies.all() if not it.get("country")))
+
+    # ------------------------------------------------------------ Chromium engine
+    def chromium_browsers(self) -> Dict[str, Any]:
+        """Chrome/Edge found on this PC (the first one is used for Chromium profiles)."""
+        from . import chromium
+
+        found = chromium.find_browsers(str(self._settings.get("chromium_path") or ""))
+        return _ok(browsers=found, host_os=chromium.HOST_OS)
+
+    def chromium_fingerprint(self, pid: str) -> Dict[str, Any]:
+        """What a Chromium profile shows sites (generated on the first call, then kept)."""
+        from . import chromium
+
+        p = self._profiles.get(pid)
+        if not p:
+            return _err("Профиль не найден")
+        fp = fpconfig.normalize(p.fp)
+        data = chromium.fingerprint(p)
+        found = chromium.find_browsers(str(self._settings.get("chromium_path") or ""))
+        b = found[0] if found else {"kind": "chrome", "version": ""}
+        ua, _ = chromium.user_agent(p.os, b["kind"], b.get("version", ""))
+        screen = fp["screen_value"] if fp["screen"] == "manual" else "x".join(map(str, data["screen"]))
+        return _ok(userAgent=ua, platform=chromium.NAV_PLATFORM.get(p.os, ""), screen=screen,
+                   cores=fp["cpu_value"] if fp["cpu"] == "manual" else data["cores"], memory=data["memory"],
+                   gpu="" if fp["webgl"] == "off" else data["gpu"][1])
 
     # ------------------------------------------------------------ thumbnails
     def profile_thumb(self, pid: str) -> Dict[str, Any]:

@@ -45,6 +45,7 @@ class Profile:
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     num: int = 0                 # permanent number shown in the list (#12), used by the Telegram bot
     os: str = "windows"
+    engine: str = "camoufox"     # camoufox (Firefox, masking in the engine) | chromium (installed Chrome/Edge)
     proxy: str = ""              # socks5://user:pass@1.2.3.4:1080 (empty = direct)
     change_ip_url: str = ""      # mobile proxies: URL that rotates the exit IP
     start_url: str = ""
@@ -534,6 +535,7 @@ class Settings:
         "custom_fields": [],         # [{id, name, type: text|number|date|url, table: bool}]
         "templates": [],             # [{id, name, data: {profile settings}, created}]
         "thumbnails": True,          # keep a small screenshot of each profile window
+        "chromium_path": "",         # Chrome/Edge for Chromium profiles; "" = found automatically
         "language": "ru",         # [{id, name, url, type, every (minutes, 0 = by hand), fetched, count, error}]
         "check_sites": ["https://browserleaks.com/ip", "https://abrahamjuliot.github.io/creepjs/",
                         "https://pixelscan.net/"],

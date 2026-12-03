@@ -102,6 +102,7 @@ class BrowserSession(threading.Thread):
         self.sync_leader = None               # sync.Leader while this profile leads a synchronization
         self.sync_follower = None             # sync.Follower while it repeats the leader's actions
         self.thumbnails = True                # save a small screenshot of the window now and then
+        self.chromium_path = ""               # Chrome/Edge to use for Chromium profiles ("" = auto)
 
     def stop(self) -> None:
         self._halt.set()
@@ -313,8 +314,12 @@ class BrowserSession(threading.Thread):
     def run(self) -> None:
         from .setup import import_camoufox
 
-        import_camoufox()
-        from camoufox.sync_api import Camoufox
+        chromium = self.profile.engine == "chromium"
+        if chromium:
+            from . import chromium as chromium_engine
+        else:
+            import_camoufox()
+            from camoufox.sync_api import Camoufox
         from playwright.sync_api import TimeoutError as PWTimeout
 
         bridge = None
@@ -322,17 +327,25 @@ class BrowserSession(threading.Thread):
             self.on_status(self.profile.id, "запуск…")
             proxy = parse_proxy(self.profile.proxy)
             ip, proxy = self._check_proxy(proxy)
-            if not ip and self.profile.geoip and fpconfig.needs_own_geo(fpconfig.normalize(self.profile.fp)):
+            if not ip and self.profile.geoip and (chromium or fpconfig.needs_own_geo(fpconfig.normalize(self.profile.fp))):
                 self.on_status(self.profile.id, "определяю IP…")
-                ip = lookup_exit_ip(proxy, timeout=10, attempts=2)
+                try:
+                    ip = lookup_exit_ip(proxy, timeout=10, attempts=2)
+                except ConnectionError:
+                    if not chromium:
+                        raise
+                    ip = ""  # Chromium: start anyway, timezone and language stay as on this PC
             if self._halt.is_set():
                 return
             port = 0
             if proxy and proxy.scheme == "socks5" and proxy.has_auth:
                 bridge = Socks5Bridge(proxy)
                 port = bridge.start()
-            opts = build_options(self.profile, proxy, port, self.addons, self.headless, ip)
-            with Camoufox(**opts) as ctx:
+            if chromium:
+                cm = chromium_engine.launch(self.profile, proxy, port, self.headless, ip, self.chromium_path)
+            else:
+                cm = Camoufox(**build_options(self.profile, proxy, port, self.addons, self.headless, ip))
+            with cm as ctx:
                 closed = threading.Event()
                 ctx.on("close", lambda *_: closed.set())
                 ctx.on("response", self._count)
@@ -440,8 +453,10 @@ class Launcher:
             kw.setdefault("replace_proxy", self.replace_proxy)
             kw.setdefault("set_status", self.set_profile_status)
             thumbs = kw.pop("thumbnails", True)
+            cpath = kw.pop("chromium_path", "")
             s = BrowserSession(profile, self.on_status, self.on_exit, addons, on_ip=self.on_ip, **kw)
             s.thumbnails = thumbs
+            s.chromium_path = cpath
             self.sessions[profile.id] = s
             s.start()
             return True
