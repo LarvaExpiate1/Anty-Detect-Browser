@@ -18,7 +18,10 @@ from . import paths, secure
 OS_CHOICES = ["windows", "macos", "linux"]
 COLORS = ["", "#6b7bff", "#2fcf7a", "#ffb547", "#ff5d6c", "#b06cff", "#40beff", "#ff7ac6"]
 # Firefox cache folders: not worth exporting
-SECRET_FIELDS = ("proxy", "change_ip_url")   # encrypted on disk (see secure.py)
+SECRET_FIELDS = ("proxy", "change_ip_url", "password", "totp")   # encrypted on disk (see secure.py)
+DEFAULT_STATUSES = [{"name": "Новый", "color": "#40beff"}, {"name": "Прогрет", "color": "#2fcf7a"},
+                    {"name": "В работе", "color": "#ffb547"}, {"name": "Бан", "color": "#ff5d6c"}]
+JOURNAL_MAX = 500
 _SKIP_EXPORT = {"cache2", "startupCache", "thumbnails", "crashes", "minidumps", "shader-cache",
                 "safebrowsing", "datareporting", "saved-telemetry-pings"}
 
@@ -47,6 +50,10 @@ class Profile:
     notes: str = ""
     tags: List[str] = field(default_factory=list)
     folder: str = ""
+    status: str = ""             # one of settings["statuses"] names
+    login: str = ""              # account data for the site this profile is for
+    password: str = ""
+    totp: str = ""               # 2FA secret (base32 or otpauth://)
     color: str = ""
     pinned: bool = False
     locale: str = ""             # empty = from the proxy IP
@@ -80,6 +87,36 @@ class Profile:
     @property
     def cookies_import_path(self) -> Path:
         return self.dir / "cookies_import.json"
+
+    @property
+    def journal_path(self) -> Path:
+        return self.dir / "journal.jsonl"
+
+    def log_event(self, kind: str, text: str) -> None:
+        """Per-profile activity journal (launches, IPs, edits, errors), newest last."""
+        line = json.dumps({"t": _now(), "kind": kind, "text": text[:300]}, ensure_ascii=False)
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            with open(self.journal_path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+            if self.journal_path.stat().st_size > 400_000:  # keep the last JOURNAL_MAX entries
+                lines = self.journal_path.read_text(encoding="utf-8").splitlines()[-JOURNAL_MAX:]
+                self.journal_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    def journal(self, limit: int = 300) -> List[Dict[str, Any]]:
+        try:
+            lines = self.journal_path.read_text(encoding="utf-8").splitlines()[-limit:]
+        except OSError:
+            return []
+        out = []
+        for line in reversed(lines):
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+        return out
 
     # ---- fingerprint ----
     def load_fingerprint(self) -> Dict[str, Any]:
@@ -203,9 +240,68 @@ class ProfileStore:
             self._cache.pop(profile.id, None)
         shutil.rmtree(profile.dir, ignore_errors=True)
 
+    # ---- trash: deleted profiles are kept for a while ----
+    def trash(self, profile: Profile, trash_dir: Optional[Path] = None) -> None:
+        trash_dir = trash_dir or paths.TRASH_DIR
+        trash_dir.mkdir(parents=True, exist_ok=True)
+        profile.log_event("trash", "Перемещён в корзину")
+        dest = trash_dir / f"{profile.id}_{datetime.now().strftime('%Y%m%d%H%M%S')}"
+        with self._lock:
+            shutil.move(str(profile.dir), str(dest))
+            self._cache.pop(profile.id, None)
+
+    @staticmethod
+    def list_trash(trash_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
+        trash_dir = trash_dir or paths.TRASH_DIR
+        out = []
+        for d in sorted(trash_dir.glob("*_*"), reverse=True) if trash_dir.exists() else []:
+            try:
+                p = read_profile_json(d / "profile.json")
+                deleted = datetime.strptime(d.name.rsplit("_", 1)[1], "%Y%m%d%H%M%S")
+            except Exception:  # noqa: BLE001
+                continue
+            out.append({"key": d.name, "id": p.id, "name": p.name, "folder": p.folder, "os": p.os,
+                        "deleted": deleted.isoformat(timespec="seconds")})
+        return out
+
+    def restore_trash(self, key: str, trash_dir: Optional[Path] = None) -> Profile:
+        trash_dir = trash_dir or paths.TRASH_DIR
+        src = trash_dir / key
+        if "/" in key or "\\" in key or not (src / "profile.json").exists():
+            raise ValueError("Нет такого профиля в корзине")
+        pid = key.rsplit("_", 1)[0]
+        if self.get(pid) or (self.root / pid).exists():
+            pid = uuid.uuid4().hex[:12]
+        shutil.move(str(src), str(self.root / pid))
+        p = self.load(pid)
+        if p is None:
+            raise ValueError("Профиль повреждён")
+        if p.id != pid:
+            p.id = pid
+            self.save(p)
+        p.log_event("restore", "Восстановлен из корзины")
+        return p
+
+    @staticmethod
+    def purge_trash(days: int, keys: Optional[List[str]] = None, trash_dir: Optional[Path] = None) -> int:
+        """Delete trashed profiles older than `days` (or exactly `keys`)."""
+        trash_dir = trash_dir or paths.TRASH_DIR
+        n = 0
+        now = datetime.now()
+        for d in list(trash_dir.glob("*_*")) if trash_dir.exists() else []:
+            try:
+                deleted = datetime.strptime(d.name.rsplit("_", 1)[1], "%Y%m%d%H%M%S")
+            except ValueError:
+                continue
+            if (keys is not None and d.name in keys) or (keys is None and (now - deleted).days >= days):
+                shutil.rmtree(d, ignore_errors=True)
+                n += 1
+        return n
+
     def clone(self, profile: Profile) -> Profile:
         data = asdict(profile)
-        for k in ("id", "created", "last_ip", "last_country", "saved_tabs", "launches", "last_launch"):
+        for k in ("id", "created", "last_ip", "last_country", "saved_tabs", "launches", "last_launch",
+                  "login", "password", "totp"):
             data.pop(k)
         data["name"] = profile.name + " (копия)"
         data["pinned"] = False
@@ -314,6 +410,11 @@ class Settings:
         "warmup_count": 8,
         "warmup_per_site": 25,
         "schedule": [],
+        "statuses": DEFAULT_STATUSES,
+        "trash_days": 7,
+        "max_running": 0,            # 0 = no limit; more launches wait in a queue
+        "theme": "dark",
+        "sync_delay_max": 0,         # ms: random delay before each follower repeats an action
         "skipped_version": "",
         "check_sites": ["https://browserleaks.com/ip", "https://abrahamjuliot.github.io/creepjs/",
                         "https://pixelscan.net/"],

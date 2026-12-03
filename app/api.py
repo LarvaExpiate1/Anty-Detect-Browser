@@ -18,9 +18,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from . import __version__, backup, cookies, extensions, fpconfig, paths, scheduler, scripts, secure, sync, warmup, windows
+from . import __version__, backup, cookies, extensions, fpconfig, paths, scheduler, scripts, secure, sync, totp, warmup, windows
 from .launcher import Launcher
 from .localapi import LocalApiServer
 from .proxy import check_proxy, parse_proxy
@@ -30,12 +30,19 @@ from .updater import Updater
 
 EDITABLE = {"name", "os", "proxy", "change_ip_url", "start_url", "notes", "tags", "color", "pinned",
             "locale", "geoip", "block_webrtc", "block_images", "restore_tabs", "use_extensions", "economy",
-            "folder", "fp"}
+            "folder", "fp", "status", "login", "password", "totp"}
+FIELD_NAMES = {"name": "название", "os": "ОС", "proxy": "прокси", "change_ip_url": "ссылка смены IP",
+               "start_url": "стартовая страница", "notes": "заметка", "tags": "теги", "color": "цвет",
+               "pinned": "закрепление", "locale": "язык", "geoip": "гео по IP", "block_webrtc": "WebRTC",
+               "block_images": "картинки", "restore_tabs": "восстановление вкладок", "use_extensions": "расширения",
+               "economy": "экономия памяти", "folder": "папка", "fp": "параметры отпечатка", "status": "статус",
+               "login": "логин", "password": "пароль", "totp": "ключ 2FA"}
 # settings the UI may change (password, token and bookkeeping have their own methods)
 USER_SETTINGS = {"check_proxy_before_launch": bool, "api_enabled": bool, "api_port": int,
                  "backup_enabled": bool, "backup_keep": int, "backup_with_browser_data": bool,
                  "update_check": bool, "check_sites": list, "search_engine": str,
-                 "proxy_autoreplace": bool, "warmup_sites": list, "warmup_count": int, "warmup_per_site": int}
+                 "proxy_autoreplace": bool, "warmup_sites": list, "warmup_count": int, "warmup_per_site": int,
+                 "trash_days": int, "max_running": int, "theme": str, "sync_delay_max": int}
 # callable while the app is locked with a password
 UNLOCKED_METHODS = {"app_info", "unlock", "setup_status", "get_state", "running_count", "shutdown"}
 STATE_KEYS = ("state", "status_text", "running", "last_ip", "last_country", "launches", "last_launch")
@@ -90,6 +97,12 @@ class Api:
         self._launcher = Launcher(self._on_status, self._on_exit, self._on_ip, self._replace_proxy)
         self._bulk_state: Dict[str, Any] = {"busy": False, "done": 0, "total": 0, "message": ""}
         self._sync: Dict[str, Any] = {"leader": "", "followers": []}
+        self._queue: List[Tuple[str, Dict[str, Any]]] = []   # launches waiting for a free slot
+        try:
+            ProfileStore.purge_trash(int(self._settings.get("trash_days") or 7))
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        threading.Thread(target=self._queue_loop, daemon=True, name="launch-queue").start()
         self._setup = BrowserSetup()
         self._setup.search_engine = self._settings.get("search_engine")
         self._setup.start()
@@ -112,6 +125,12 @@ class Api:
     # ------------------------------------------------------------ callbacks
     def _on_status(self, pid: str, st: str) -> None:
         self._status[pid] = st
+        if st.startswith(("ошибка", "прокси мёртв")) and (p := self._profiles.get(pid)):
+            p.log_event("error" if st.startswith("ошибка") else "proxy", st)
+
+    def _log(self, pid: str, kind: str, text: str) -> None:
+        if p := self._profiles.get(pid):
+            p.log_event(kind, text)
 
     def _replace_proxy(self, pid: str, dead_url: str) -> str:
         """Pre-launch check found the proxy dead: pick a working one from the saved list."""
@@ -132,6 +151,7 @@ class Api:
             if p := self._profiles.get(pid):
                 p.proxy = new
                 self._profiles.save(p)
+                p.log_event("proxy", f"Прокси не ответил, заменён на {_proxy_info(new)['host']}")
             return new
 
     def _on_ip(self, pid: str, ip: str, country: str) -> None:
@@ -140,8 +160,11 @@ class Api:
             if p and (p.last_ip, p.last_country) != (ip, country):
                 p.last_ip, p.last_country = ip, country
                 self._profiles.save(p)
+            if p:
+                p.log_event("ip", f"IP {ip}" + (f" ({country})" if country else ""))
 
     def _on_exit(self, pid: str, tabs: List[str]) -> None:
+        self._log(pid, "stop", f"Закрыт, вкладок: {len(tabs)}")
         with self._lock:
             p = self._profiles.get(pid)
             if p and tabs and p.restore_tabs:
@@ -152,7 +175,8 @@ class Api:
     def app_info(self) -> Dict[str, Any]:
         return {"version": __version__, "os_choices": OS_CHOICES, "colors": COLORS,
                 "data_dir": str(paths.DATA_DIR), "native": self._window is not None,
-                "locked": not self._unlocked}
+                "locked": not self._unlocked, "theme": self._settings.get("theme"),
+                "statuses": self._settings.get("statuses") if self._unlocked else []}
 
     def unlock(self, password: str) -> Dict[str, Any]:
         stored = self._settings.get("password_hash")
@@ -230,8 +254,11 @@ class Api:
         d = asdict(p)
         running = self._launcher.is_running(p.id)
         st = self._status.get(p.id, "")
+        queued = not running and any(q == p.id for q, _ in self._queue)
         d.update(proxy_info=_proxy_info(p.proxy), running=running, tabs=len(p.saved_tabs),
-                 state=("running" if running and st.startswith("работает") else
+                 has_totp=bool(p.totp),
+                 state=("queued" if queued else
+                        "running" if running and st.startswith("работает") else
                         "starting" if running else
                         "error" if st.startswith("ошибка") else
                         "checking" if st.startswith(("проверка", "смена IP")) else "idle"),
@@ -281,6 +308,13 @@ class Api:
             d["fp"] = fpconfig.normalize(d["fp"] if isinstance(d["fp"], dict) else {})
         if d.get("os") and d["os"] not in OS_CHOICES:
             raise ValueError("Неизвестная ОС")
+        for k in ("login", "password", "totp", "status"):
+            if k in d:
+                d[k] = str(d[k] or "").strip() if k != "password" else str(d[k] or "")
+        if d.get("totp") and not totp.valid(d["totp"]):
+            raise ValueError("Ключ 2FA: нужен base32 (буквы A-Z и цифры 2-7) или ссылка otpauth://")
+        if d.get("status") and d["status"] not in {s["name"] for s in self._settings.get("statuses")}:
+            d["status"] = ""
         if "color" in d and d["color"] not in COLORS:
             d["color"] = ""
         for k in ("start_url", "change_ip_url"):
@@ -335,6 +369,10 @@ class Api:
                 self._profiles.save(p)
                 if p.proxy:
                     self._proxies.add(p.proxy)
+                changed = [FIELD_NAMES.get(k, k) for k, v in backup_fp.items() if k != "pinned" and
+                           (fpconfig.normalize(v) if k == "fp" else v) != getattr(p, k)]
+                if changed:
+                    p.log_event("edit", "Изменено: " + ", ".join(changed))
             return _ok(profile=self._profile_json(p))
         except Exception as exc:  # noqa: BLE001
             return _err(str(exc))
@@ -352,10 +390,137 @@ class Api:
         for pid in ids:
             p = self._profiles.get(pid)
             if p and not self._launcher.is_running(pid):
-                self._profiles.delete(p)
+                self._profiles.trash(p)
                 self._status.pop(pid, None)
                 n += 1
         return _ok(count=n)
+
+    # ------------------------------------------------------------ trash
+    def list_trash(self) -> List[Dict[str, Any]]:
+        return ProfileStore.list_trash()
+
+    def restore_trash(self, keys: List[str]) -> Dict[str, Any]:
+        n, errors = 0, []
+        for key in keys:
+            try:
+                self._profiles.restore_trash(key)
+                n += 1
+            except Exception as exc:  # noqa: BLE001
+                errors.append(str(exc))
+        return _ok(count=n) if not errors else _err("; ".join(errors[:3]))
+
+    def purge_trash(self, keys: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Delete for good: the given trash entries, or everything."""
+        return _ok(count=ProfileStore.purge_trash(0, keys=list(keys) if keys else None))
+
+    # ------------------------------------------------------------ statuses, account data, journal
+    def save_statuses(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:
+        out, seen = [], set()
+        for it in items or []:
+            name = str(it.get("name") or "").strip()[:30]
+            color = it.get("color") if it.get("color") in COLORS[1:] else COLORS[1]
+            if name and name.lower() not in seen:
+                seen.add(name.lower())
+                out.append({"name": name, "color": color})
+        renames = {str(it.get("old")): str(it.get("name")).strip() for it in items or []
+                   if it.get("old") and it.get("name") and it.get("old") != it.get("name")}
+        with self._lock:
+            self._settings.set("statuses", out[:20])
+            names = {s["name"] for s in out}
+            for p in self._profiles.all():
+                new = renames.get(p.status, p.status)
+                if new not in names:
+                    new = ""
+                if new != p.status:
+                    p.status = new
+                    self._profiles.save(p)
+        return _ok(statuses=out)
+
+    def set_status(self, ids: List[str], name: str) -> Dict[str, Any]:
+        if name and name not in {s["name"] for s in self._settings.get("statuses")}:
+            return _err("Нет такого статуса")
+        with self._lock:
+            for pid in ids:
+                if (p := self._profiles.get(pid)) and p.status != name:
+                    p.status = name
+                    self._profiles.save(p)
+                    p.log_event("status", f"Статус: {name or 'без статуса'}")
+        return _ok(count=len(ids))
+
+    def totp_code(self, pid: str) -> Dict[str, Any]:
+        p = self._profiles.get(pid)
+        if not p or not p.totp:
+            return _err("У профиля нет ключа 2FA")
+        try:
+            code, left = totp.code(p.totp)
+            return _ok(code=code, left=left)
+        except ValueError as exc:
+            return _err(str(exc))
+
+    def preview_totp(self, secret: str) -> Dict[str, Any]:
+        try:
+            code, left = totp.code(secret)
+            return _ok(code=code, left=left)
+        except ValueError as exc:
+            return _err(str(exc))
+
+    def journal(self, pid: str) -> List[Dict[str, Any]]:
+        p = self._profiles.get(pid)
+        return p.journal() if p else []
+
+    # ------------------------------------------------------------ bulk edit
+    def bulk_update(self, ids: List[str], data: Dict[str, Any]) -> Dict[str, Any]:
+        """Change only the fields present in `data` on many profiles.
+        tags_mode: add | remove | replace; proxies: list spread round-robin ("proxy" = one for all);
+        fp: only the given fingerprint switches change."""
+        data = dict(data or {})
+        try:
+            proxies: List[str] = []
+            if data.get("proxies"):
+                for line in data["proxies"] if isinstance(data["proxies"], list) else str(data["proxies"]).splitlines():
+                    if line.strip():
+                        proxies.append(parse_proxy(line, data.get("proxy_type") or "http").url())
+            elif "proxy" in data:
+                proxies = [parse_proxy(data["proxy"], data.get("proxy_type") or "http").url() if data["proxy"] else ""]
+            simple = self._clean({k: data[k] for k in ("folder", "status", "color", "os", "start_url", "notes",
+                                                       "locale", "geoip", "block_webrtc", "block_images",
+                                                       "restore_tabs", "use_extensions", "economy") if k in data})
+            tags = self._clean({"tags": data["tags"]})["tags"] if "tags" in data else None
+            fp_patch = {k: v for k, v in (data.get("fp") or {}).items() if k in fpconfig.DEFAULTS}
+            if fp_patch:
+                fpconfig.normalize(fp_patch)
+        except Exception as exc:  # noqa: BLE001
+            return _err(str(exc))
+        mode = data.get("tags_mode") or "add"
+        changed, skipped = 0, []
+        with self._lock:
+            for i, pid in enumerate(ids):
+                p = self._profiles.get(pid)
+                if not p:
+                    continue
+                running = self._launcher.is_running(pid)
+                upd: Dict[str, Any] = dict(simple)
+                if proxies:
+                    upd["proxy"] = proxies[i % len(proxies)]
+                if tags is not None:
+                    upd["tags"] = (list(dict.fromkeys(p.tags + tags)) if mode == "add" else
+                                   [t for t in p.tags if t not in tags] if mode == "remove" else tags)
+                if fp_patch:
+                    upd["fp"] = {**fpconfig.normalize(p.fp), **fp_patch}
+                if running and set(upd) - {"folder", "status", "color", "notes", "tags"}:
+                    skipped.append(p.name)
+                    continue
+                if not upd:
+                    continue
+                res = self.update_profile(pid, upd)
+                if not res.get("ok"):
+                    skipped.append(f"{p.name}: {res['error']}")
+                    continue
+                changed += 1
+        msg = f"Изменено профилей: {changed}"
+        if skipped:
+            msg += f". Пропущено {len(skipped)} (запущены или ошибка): " + "; ".join(skipped[:3])
+        return _ok(count=changed, message=msg, skipped=len(skipped))
 
     def clone_profiles(self, ids: List[str]) -> Dict[str, Any]:
         for pid in ids:
@@ -441,6 +606,7 @@ class Api:
             if p := self._profiles.get(pid):
                 cookies.queue_import(p.cookies_import_path, parsed)
                 live += self._launcher.is_running(pid)
+                p.log_event("cookies", f"Импорт cookies: {len(parsed)}")
         return _ok(count=len(parsed), live=live)
 
     def export_cookies(self, pid: str) -> Dict[str, Any]:
@@ -468,28 +634,74 @@ class Api:
                headless: bool = False, warm: bool = False) -> Dict[str, Any]:
         if not self._setup.ready:
             return _err("Браузер ещё готовится: " + self._setup.message)
+        kw = {"headless": headless, "script": script, "urls": urls, "warm": warm}
+        n = queued = 0
+        with self._lock:
+            for pid in ids:
+                if not self._profiles.get(pid) or self._launcher.is_running(pid) or any(q == pid for q, _ in self._queue):
+                    continue
+                if self._free_slots() <= 0:
+                    self._queue.append((pid, kw))
+                    self._status[pid] = "в очереди"
+                    queued += 1
+                elif self._launch_one(pid, kw):
+                    n += 1
+        return _ok(count=n + queued, queued=queued)
+
+    def _free_slots(self) -> int:
+        limit = int(self._settings.get("max_running") or 0)
+        return 10 ** 6 if limit <= 0 else limit - len(self._launcher.running_ids())
+
+    def _launch_one(self, pid: str, kw: Dict[str, Any]) -> bool:
+        p = self._profiles.get(pid)
+        if not p:
+            return False
         addons = extensions.enabled_dirs(self._settings.get("disabled_extensions"))
-        check_first = bool(self._settings.get("check_proxy_before_launch"))
-        n = 0
-        for pid in ids:
-            p = self._profiles.get(pid)
-            if p and self._launcher.launch(p, addons if p.use_extensions else [],
-                                           check_proxy_first=check_first, headless=headless,
-                                           script=script, extra_urls=urls,
-                                           warmup=self._warmup_opts() if warm else None):
-                self._status[pid] = "запуск…"
-                p.launches += 1
-                p.last_launch = datetime.now().isoformat(timespec="seconds")
-                self._profiles.save(p)
-                n += 1
-        return _ok(count=n)
+        if not self._launcher.launch(p, addons if p.use_extensions else [],
+                                     check_proxy_first=bool(self._settings.get("check_proxy_before_launch")),
+                                     headless=kw.get("headless", False), script=kw.get("script", ""),
+                                     extra_urls=kw.get("urls"),
+                                     warmup=self._warmup_opts() if kw.get("warm") else None):
+            return False
+        self._status[pid] = "запуск…"
+        p.launches += 1
+        p.last_launch = datetime.now().isoformat(timespec="seconds")
+        self._profiles.save(p)
+        what = ", прогрев" if kw.get("warm") else f", скрипт {kw['script']}" if kw.get("script") else ""
+        p.log_event("launch", "Запуск" + (" без окна" if kw.get("headless") else "") + what)
+        return True
+
+    def _queue_loop(self) -> None:
+        while True:
+            time.sleep(1)
+            if not self._queue:
+                continue
+            with self._lock:
+                while self._queue and self._free_slots() > 0:
+                    pid, kw = self._queue.pop(0)
+                    try:
+                        self._launch_one(pid, kw)
+                    except Exception:  # noqa: BLE001
+                        traceback.print_exc()
+
+    def queue_info(self) -> Dict[str, Any]:
+        return {"queued": [q for q, _ in self._queue], "limit": int(self._settings.get("max_running") or 0)}
 
     def stop(self, ids: List[str]) -> Dict[str, Any]:
+        with self._lock:
+            dropped = {q for q, _ in self._queue if q in ids}
+            self._queue = [(q, kw) for q, kw in self._queue if q not in ids]
+        for pid in dropped:
+            self._status[pid] = ""
         for pid in ids:
             self._launcher.stop(pid)
         return _ok()
 
     def stop_all(self) -> Dict[str, Any]:
+        with self._lock:
+            for q, _ in self._queue:
+                self._status[q] = ""
+            self._queue = []
         self._launcher.stop_all()
         return _ok()
 
@@ -535,6 +747,7 @@ class Api:
             return _err(str(exc))
         to_launch = []
         for pid in ids:
+            self._log(pid, "script", f"Скрипт {name}")
             if self._launcher.is_running(pid):
                 self._command_async(pid, "script", name=name)
             else:
@@ -553,6 +766,7 @@ class Api:
         """Running profiles start warming up now; stopped ones are launched first."""
         to_launch = []
         for pid in ids:
+            self._log(pid, "warmup", "Прогрев cookies")
             if self._launcher.is_running(pid):
                 self._command_async(pid, "warmup", **self._warmup_opts())
             else:
@@ -596,7 +810,8 @@ class Api:
             return _err("Выберите хотя бы один запущенный ведомый профиль")
         self.sync_stop()
         for s in sessions:
-            s.sync_follower = sync.Follower(lambda t, pid=s.profile.id: print(f"[{pid}] {t}"))
+            s.sync_follower = sync.Follower(lambda t, pid=s.profile.id: print(f"[{pid}] {t}"),
+                                            delay_max=int(self._settings.get("sync_delay_max") or 0))
 
         def sink(ev: Dict[str, Any]) -> None:  # runs in the leader's thread: only queues, never waits
             for s in sessions:
@@ -971,7 +1186,8 @@ class Api:
                 "encryption": secure.AVAILABLE, "last_backup": self._settings.get("last_backup"),
                 "backups": backup.list_backups(), "data_dir": str(paths.DATA_DIR),
                 "scripts_dir": str(paths.SCRIPTS_DIR), "update": self._updater.status(),
-                "search_engines": list(SEARCH_ENGINES)}
+                "search_engines": list(SEARCH_ENGINES), "statuses": self._settings.get("statuses"),
+                "trash": ProfileStore.list_trash()}
 
     def set_settings(self, data: Dict[str, Any]) -> Dict[str, Any]:
         clean: Dict[str, Any] = {}
@@ -998,6 +1214,11 @@ class Api:
             return _err("Порт API должен быть от 1024 до 65535")
         if "backup_keep" in clean:
             clean["backup_keep"] = max(1, min(50, clean["backup_keep"]))
+        for k, lo, hi in (("trash_days", 1, 90), ("max_running", 0, 200), ("sync_delay_max", 0, 10000)):
+            if k in clean:
+                clean[k] = max(lo, min(hi, clean[k]))
+        if "theme" in clean and clean["theme"] not in ("dark", "light", "system"):
+            clean["theme"] = "dark"
         api_changed = any(k in clean and clean[k] != self._settings.get(k) for k in ("api_enabled", "api_port"))
         self._settings.update(**clean)
         if "search_engine" in clean:
@@ -1128,8 +1349,8 @@ class Api:
         if not p:
             return None
         j = self._profile_json(p)
-        j.pop("proxy", None)
-        j.pop("change_ip_url", None)
+        for k in ("proxy", "change_ip_url", "password", "totp"):
+            j.pop(k, None)
         return j
 
     def _api_profiles(self) -> List[Dict[str, Any]]:

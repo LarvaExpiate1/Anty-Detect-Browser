@@ -32,6 +32,10 @@ const ICONS = {
   code: '<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>',
   file: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5z"/><path d="M14 2v6h6"/><path d="M16 13H8M16 17H8M10 9H8"/>',
   scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/>',
+  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  tag: '<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8z"/><circle cx="7" cy="7" r="1.5"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
   sync: '<path d="M21 12a9 9 0 0 0-15-6.7L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 15 6.7l3-2.7"/><path d="M16 16h5v5"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   cascade: '<rect x="2" y="2" width="13" height="10" rx="1.5"/><rect x="6" y="7" width="13" height="10" rx="1.5"/><rect x="10" y="12" width="12" height="10" rx="1.5"/>',
@@ -117,6 +121,8 @@ const S = {
   gpuCache: {},
   lastBackupMsg: "",
   locked: false,
+  statuses: [],
+  theme: "dark",
 };
 
 /* ---------------------------------------------------------------- navigation */
@@ -149,15 +155,17 @@ function filteredProfiles() {
     if (S.filter === "running" && !p.running) return false;
     if (S.filter === "noproxy" && p.proxy) return false;
     if (S.filter === "error" && p.state !== "error") return false;
+    if (S.filter === "queued" && p.state !== "queued") return false;
+    if (S.filter.startsWith("st:") && (p.status || "") !== S.filter.slice(3)) return false;
     if (S.filter.startsWith("tag:") && !p.tags.includes(S.filter.slice(4))) return false;
     if (!q) return true;
-    const hay = [p.name, p.notes, p.folder, p.proxy_info?.host, p.last_ip, p.last_country, ...p.tags].join(" ").toLowerCase();
+    const hay = [p.name, p.notes, p.folder, p.status, p.login, p.proxy_info?.host, p.last_ip, p.last_country, ...p.tags].join(" ").toLowerCase();
     return hay.includes(q);
   }).sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     const { key, dir } = S.sort;
     if (!key) return 0;
-    const ORDER = { running: 0, starting: 1, checking: 2, error: 3, idle: 4 };
+    const ORDER = { running: 0, starting: 1, queued: 2, checking: 3, error: 4, idle: 5 };
     const val = (p) => key === "state" ? ORDER[p.state] : key === "proxy" ? (p.proxy_info ? `${p.proxy_info.host}` : "\uffff")
       : key === "last_launch" ? (p.last_launch || "") : String(p[key] || "").toLowerCase();
     const va = val(a), vb = val(b);
@@ -172,14 +180,17 @@ function renderFilters() {
     ["noproxy", "Без прокси", S.profiles.filter((p) => !p.proxy).length]];
   const errors = S.profiles.filter((p) => p.state === "error").length;
   if (errors) items.push(["error", "С ошибкой", errors]);
+  const queued = S.profiles.filter((p) => p.state === "queued").length;
+  if (queued) items.push(["queued", "В очереди", queued]);
+  for (const s of S.statuses) { const n = S.profiles.filter((p) => p.status === s.name).length; if (n) items.push([`st:${s.name}`, s.name, n, s.color]); }
   for (const t of tags) items.push([`tag:${t}`, `# ${t}`, S.profiles.filter((p) => p.tags.includes(t)).length]);
   if (!items.some(([k]) => k === S.filter)) S.filter = "all";
-  $("#filters").innerHTML = items.map(([k, label, n]) =>
-    `<button class="chip-filter ${S.filter === k ? "active" : ""}" data-filter="${esc(k)}">${esc(label)}<span class="n">${n}</span></button>`).join("");
+  $("#filters").innerHTML = items.map(([k, label, n, color]) =>
+    `<button class="chip-filter ${S.filter === k ? "active" : ""}" data-filter="${esc(k)}">${color ? `<span class="sdot" style="background:${color}"></span>` : ""}${esc(label)}<span class="n">${n}</span></button>`).join("");
 }
 
 function statusChip(p) {
-  const labels = { running: "Запущен", starting: "Запуск…", checking: "Проверка…", idle: "Остановлен", error: "Ошибка" };
+  const labels = { running: "Запущен", starting: "Запуск…", checking: "Проверка…", idle: "Остановлен", error: "Ошибка", queued: "В очереди" };
   let text = labels[p.state] || p.status_text;
   if (p.state === "idle" && p.status_text.startsWith("прокси OK")) return `<span class="status ok" title="${esc(p.status_text)}"><span class="dot"></span>Прокси OK</span>`;
   return `<span class="status ${p.state}" title="${esc(p.status_text)}"><span class="dot"></span>${esc(text)}</span>`;
@@ -220,14 +231,16 @@ function renderProfiles() {
       <td><div class="pname">
         <div class="os-badge ${p.color ? "colored" : ""}" title="${OS_NAME[p.os] || p.os}" style="${p.color ? `color:${p.color};border-color:${p.color}66;background:${p.color}1f` : ""}">${icon(OS_ICON[p.os] || "globe")}</div>
         <div><div class="pname-title-row"><span class="pname-title" data-edit>${esc(p.name)}</span>
-          <button class="star ${p.pinned ? "on" : ""}" data-pin title="${p.pinned ? "Открепить" : "Закрепить сверху"}">${icon("star")}</button></div>
+          <button class="star ${p.pinned ? "on" : ""}" data-pin title="${p.pinned ? "Открепить" : "Закрепить сверху"}">${icon("star")}</button>
+          ${p.has_totp ? `<button class="star totp-btn" data-totp title="Скопировать код 2FA">${icon("shield")}</button>` : ""}
+          ${statusBadge(p)}</div>
         ${p.tags.length ? `<div class="tags">${p.tags.map((t) => `<span class="tag" style="${tagStyle(t)}">${esc(t)}</span>`).join("")}</div>` : ""}</div></div></td>
       <td>${statusChip(p)}</td>
       <td>${proxyCell(p)}</td>
       <td class="launch-cell">${p.last_launch ? `${esc(ago(p.last_launch))}<small>${p.launches} ${plural(p.launches, "запуск", "запуска", "запусков")}${p.tabs ? ` · ${p.tabs} ${plural(p.tabs, "вкладка", "вкладки", "вкладок")}` : ""}</small>` : '<span class="faint">ещё не запускался</span>'}</td>
       <td><div class="notes-cell" title="${esc(p.notes)}">${esc(p.notes) || '<span class="faint">—</span>'}</div></td>
       <td class="actions">
-        ${p.running ? `<button class="btn btn-sm btn-stop" data-stop>${icon("stop")}Стоп</button>`
+        ${p.running || p.state === "queued" ? `<button class="btn btn-sm btn-stop" data-stop>${icon("stop")}${p.state === "queued" ? "Отмена" : "Стоп"}</button>`
                     : `<button class="btn btn-sm btn-start" data-start>${icon("play")}Запустить</button>`}
         <button class="icon-btn" data-menu title="Ещё">${icon("more")}</button>
       </td>
@@ -308,6 +321,10 @@ function openMenu(btn, id) {
     <button data-m="script">${icon("terminal")}Запустить скрипт…</button>
     <button data-m="warmup">${icon("flame")}Прогреть cookies</button>
     <button data-m="folder_move">${icon("folder")}В папку…</button>
+    <button data-m="journal">${icon("file")}Журнал</button>
+    ${p.login ? `<button data-m="copylogin">${icon("copy")}Копировать логин</button>` : ""}
+    ${p.password ? `<button data-m="copypass">${icon("key")}Копировать пароль</button>` : ""}
+    ${p.has_totp ? `<button data-m="totp">${icon("shield")}Копировать код 2FA</button>` : ""}
     ${p.change_ip_url ? `<button data-m="changeip">${icon("shuffle")}Сменить IP</button>` : ""}
     <button data-m="cookies">${icon("cookie")}Cookies: импорт / экспорт</button>
     <button data-m="regen">${icon("refresh")}Новый отпечаток</button>
@@ -329,6 +346,11 @@ async function menuAction(action, ids) {
   const one = S.profiles.find((p) => p.id === ids[0]);
   switch (action) {
     case "edit": openDrawer(ids[0]); break;
+    case "journal": openDrawer(ids[0], "journal"); break;
+    case "copylogin": if (await copyText(one.login)) toast("Логин скопирован"); break;
+    case "copypass": if (await copyText(one.password)) toast("Пароль скопирован"); break;
+    case "totp": copyTotp(ids[0]); break;
+    case "bedit": openBulkEdit(ids); break;
     case "start": {
       const r = await call("launch", ids);
       if (!r.ok) { toast(r.error, "info"); break; }
@@ -376,10 +398,11 @@ async function menuAction(action, ids) {
     case "folder": { const r = await call("open_folder", ids[0]); if (!r.ok) toast(r.error, "err"); break; }
     case "delete": {
       const names = ids.length === 1 ? `«${one?.name}»` : `${ids.length} ${plural(ids.length, "профиль", "профиля", "профилей")}`;
-      if (await confirmBox(`Удалить ${names}?`, "Cookies, история и отпечаток будут удалены безвозвратно. Запущенные профили пропускаются.")) {
+      const days = S.settings?.trash_days || 7;
+      if (await confirmBox(`Удалить ${names}?`, `Профили попадут в корзину и удалятся насовсем через ${days} ${plural(days, "день", "дня", "дней")}. Восстановить: Настройки → Корзина. Запущенные профили пропускаются.`)) {
         const r = await call("delete_profiles", ids);
         ids.forEach((id) => S.selected.delete(id));
-        toast(`Удалено: ${r.count}`);
+        toast(`В корзине: ${r.count}`);
         await loadProfiles();
       }
       break;
@@ -404,6 +427,8 @@ function renderBulk() {
        <button class="btn btn-sm btn-ghost" data-bulk="cookies">${icon("cookie")}Cookies</button>
        <button class="btn btn-sm btn-ghost" data-bulk="script">${icon("terminal")}Скрипт</button>
        <button class="btn btn-sm btn-ghost" data-bulk="warmup">${icon("flame")}Прогрев</button>
+       <button class="btn btn-sm btn-ghost" data-bulk="bedit">${icon("edit")}Изменить</button>
+       <button class="btn btn-sm btn-ghost" data-bulk="status">${icon("tag")}Статус</button>
        <button class="btn btn-sm btn-ghost" data-bulk="folder_move">${icon("folder")}В папку</button>
        <button class="btn btn-sm btn-ghost" data-bulk="clone">${icon("copy")}Клонировать</button>
        <button class="btn btn-sm btn-ghost" data-bulk="regen">${icon("refresh")}Отпечаток</button>
@@ -485,7 +510,7 @@ async function renderFp() {
   card.innerHTML = rows.map(([k, v]) => `<div class="fp-row"><span class="k">${k}</span><span class="v">${esc(v)}</span></div>`).join("");
 }
 
-async function openDrawer(id = null) {
+async function openDrawer(id = null, tab = "main") {
   closeMenu();
   S.editing = id;
   const p = S.profiles.find((x) => x.id === id) || { name: "", tags: [], folder: S.folder || "", start_url: "", notes: "", locale: "", geoip: true, block_webrtc: false,
@@ -496,6 +521,11 @@ async function openDrawer(id = null) {
   f.name.value = p.name; f.tags.value = p.tags.join(", "); f.folder.value = p.folder || ""; f.start_url.value = p.start_url; f.notes.value = p.notes;
   f.locale.value = p.locale; f.geoip.checked = p.geoip; f.block_webrtc.checked = p.block_webrtc; f.block_images.checked = p.block_images;
   f.change_ip_url.value = p.change_ip_url || ""; f.restore_tabs.checked = p.restore_tabs; f.use_extensions.checked = p.use_extensions; f.economy.checked = p.economy;
+  f.login.value = p.login || ""; f.password.value = p.password || ""; f.password.type = "password"; f.totp.value = p.totp || "";
+  fillStatusSelect($("#f-status"), p.status || "");
+  $("#tab-journal").hidden = !id;
+  if (id) loadJournal(id);
+  startTotp();
   $("#tabs-info").textContent = p.tabs ? `(сейчас сохранено: ${p.tabs})` : "";
   setColor(p.color || "");
   S.form.fp = { ...S.fpDefaults, ...(p.fp || {}) };
@@ -511,7 +541,7 @@ async function openDrawer(id = null) {
   if (!p.proxy) setProxyMode("none");
   else if (S.proxies.some((x) => x.url === p.proxy)) { setProxyMode("saved"); sel.value = p.proxy; }
   else { setProxyMode("new"); $("#proxy-input").value = p.proxy; }
-  switchTab("main");
+  switchTab(tab);
   setOs(p.os);
   $("#drawer-overlay").hidden = false;
   setTimeout(() => f.name.focus(), 50);
@@ -532,7 +562,7 @@ async function saveProfile() {
     block_images: f.block_images.checked, os: S.form.os, ...currentProxy(),
     change_ip_url: S.form.proxyMode === "none" ? "" : f.change_ip_url.value.trim(), color: S.form.color,
     restore_tabs: f.restore_tabs.checked, use_extensions: f.use_extensions.checked, economy: f.economy.checked,
-    fp: collectFp(),
+    fp: collectFp(), status: f.status.value, login: f.login.value.trim(), password: f.password.value, totp: f.totp.value.trim(),
   };
   if (!data.name.trim()) { switchTab("main"); f.name.focus(); toast("Введите название профиля", "err"); return; }
   if (S.form.proxyMode !== "none" && !data.proxy) { switchTab("proxy"); toast("Укажите прокси", "err"); return; }
@@ -800,6 +830,10 @@ async function loadSettings() {
   $("#pw-old").value = ""; $("#pw-new").value = "";
   $("#btn-lock").hidden = !st.password_set;
   renderBackups(st.backups, st.last_backup);
+  S.statuses = st.statuses || [];
+  renderStatusEdit(S.statuses);
+  renderTrash(st.trash);
+  applyTheme(st.theme);
   loadTasks();
   renderUpdate(st.update);
 }
@@ -949,6 +983,7 @@ function openSync() {
   $("#sync-leader").innerHTML = running.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
   $("#sync-leader").value = sel[0] || running[0].id;
   renderSyncFollowers();
+  call("get_settings").then((st) => { $("#sync-delay").value = st.sync_delay_max || 0; });
   $("#sync-overlay").hidden = false;
 }
 function renderSyncFollowers() {
@@ -959,11 +994,163 @@ function renderSyncFollowers() {
 }
 async function startSync() {
   const followers = $$("#sync-followers input:checked").map((x) => x.value);
+  await call("set_settings", { sync_delay_max: Number($("#sync-delay").value) || 0 });
   const r = await call("sync_start", $("#sync-leader").value, followers, $("#sync-arrange").checked);
   if (!r.ok) { toast(r.error, "err"); return; }
   closeOverlays();
   toast(`Синхронизация запущена: ${r.count} ${plural(r.count, "ведомый", "ведомых", "ведомых")}. Действуйте в окне ведущего`);
   pollState();
+}
+
+/* ---------------------------------------------------------------- statuses, account, journal */
+const statusColor = (name) => (S.statuses.find((s) => s.name === name) || {}).color || "#8a90a6";
+function statusBadge(p) {
+  if (!p.status) return `<button class="pstatus empty" data-pstatus title="Задать статус">+ статус</button>`;
+  const c = statusColor(p.status);
+  return `<button class="pstatus" data-pstatus style="color:${c};background:${c}22;border-color:${c}55" title="Сменить статус">${esc(p.status)}</button>`;
+}
+function openStatusMenu(btn, ids) {
+  const m = $("#row-menu");
+  menuFor = "__status";
+  S.statusFor = ids;
+  m.innerHTML = S.statuses.map((s) => `<button data-st="${esc(s.name)}"><span class="sdot" style="background:${s.color}"></span>${esc(s.name)}</button>`).join("")
+    + `<hr><button data-st="">${icon("x")}Без статуса</button>`;
+  m.hidden = false;
+  const r = btn.getBoundingClientRect();
+  m.style.left = `${Math.min(r.left, innerWidth - m.offsetWidth - 8)}px`;
+  m.style.top = `${r.bottom + 6 + m.offsetHeight <= innerHeight - 8 ? r.bottom + 6 : Math.max(8, r.top - m.offsetHeight - 6)}px`;
+}
+async function setStatus(name) {
+  const ids = S.statusFor || [];
+  closeMenu();
+  const r = await call("set_status", ids, name);
+  if (!r.ok) toast(r.error, "err"); else toast(name ? `Статус «${name}»` : "Статус снят");
+  loadProfiles();
+}
+function fillStatusSelect(sel, value, allowEmpty = true) {
+  sel.innerHTML = (allowEmpty ? `<option value="">Без статуса</option>` : "") + S.statuses.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join("");
+  sel.value = value || "";
+}
+let totpTimer = null;
+async function updateTotp() {
+  const f = $("#profile-form");
+  const secret = f.totp.value.trim();
+  $("#totp-box").hidden = !secret;
+  $("#totp-err").hidden = true;
+  if (!secret) return;
+  const r = await call("preview_totp", secret);
+  if (!r.ok) { $("#totp-box").hidden = true; $("#totp-err").hidden = false; $("#totp-err").textContent = r.error; return; }
+  $("#totp-code").textContent = r.code.length === 6 ? `${r.code.slice(0, 3)} ${r.code.slice(3)}` : r.code;
+  $("#totp-code").dataset.code = r.code;
+  $("#totp-bar").style.width = `${(r.left / 30) * 100}%`;
+  $("#totp-bar").classList.toggle("low", r.left <= 5);
+}
+function startTotp() { clearInterval(totpTimer); updateTotp(); totpTimer = setInterval(() => { if ($("#drawer-overlay").hidden) clearInterval(totpTimer); else updateTotp(); }, 1000); }
+const JOURNAL_ICON = { launch: "play", stop: "stop", ip: "globe", error: "alert", proxy: "shuffle", edit: "edit", status: "tag",
+  cookies: "cookie", trash: "trash", restore: "refresh", script: "terminal", warmup: "flame" };
+async function loadJournal(id) {
+  const list = await call("journal", id);
+  $("#journal").innerHTML = list.map((e) => `<div class="jitem ${e.kind}">${icon(JOURNAL_ICON[e.kind] || "info")}
+    <div class="grow"><div>${esc(e.text)}</div><small class="faint">${esc(new Date(e.t).toLocaleString("ru-RU"))}</small></div></div>`).join("")
+    || `<p class="muted small">Записей пока нет: здесь появятся запуски, IP, изменения и ошибки</p>`;
+}
+async function copyTotp(id) {
+  const r = await call("totp_code", id);
+  if (!r.ok) { toast(r.error, "err"); return; }
+  if (await copyText(r.code)) toast(`Код 2FA ${r.code} скопирован (ещё ${r.left} с)`);
+}
+
+/* ---------------------------------------------------------------- bulk edit */
+let beColor = "";
+function openBulkEdit(ids) {
+  S.beditFor = ids;
+  $("#bedit-title").textContent = `Массовое редактирование: ${ids.length} ${plural(ids.length, "профиль", "профиля", "профилей")}`;
+  $$("[data-be]").forEach((x) => { x.checked = false; });
+  fillStatusSelect($("#be-status"), "");
+  ["#be-folder", "#be-tags", "#be-proxies", "#be-start_url", "#be-notes"].forEach((s) => { $(s).value = ""; });
+  beColor = "";
+  renderBeColors();
+  renderBedit();
+  $("#bedit-overlay").hidden = false;
+}
+function renderBeColors() {
+  $("#be-colors").innerHTML = S.colors.map((x) => `<button type="button" data-becolor="${x}" class="${x === beColor ? "active" : ""}" style="${x ? `background:${x};outline-color:${x}` : ""}">${x ? "" : icon("x")}</button>`).join("");
+}
+function renderBedit() {
+  $$(".bedit-row").forEach((row) => row.classList.toggle("on", $("[data-be]", row).checked));
+  $("#be-proxies").hidden = $("#be-proxy-mode").value !== "list";
+  $("#be-ptype").hidden = $("#be-proxy-mode").value !== "list";
+}
+async function doBulkEdit() {
+  const on = (k) => $(`[data-be="${k}"]`).checked;
+  const data = {}, fp = {};
+  if (on("folder")) data.folder = $("#be-folder").value.trim();
+  if (on("status")) data.status = $("#be-status").value;
+  if (on("tags")) { data.tags = $("#be-tags").value; data.tags_mode = $("#be-tags-mode").value; }
+  if (on("proxy")) {
+    const mode = $("#be-proxy-mode").value;
+    if (mode === "none") data.proxy = "";
+    else if (mode === "saved") {
+      const px = (await call("list_proxies")).filter((x) => x.status !== "error").map((x) => x.url);
+      if (!px.length) { toast("В списке прокси нет рабочих прокси", "err"); return; }
+      data.proxies = px;
+    } else {
+      if (!$("#be-proxies").value.trim()) { toast("Вставьте прокси, по одному на строку", "err"); return; }
+      data.proxies = $("#be-proxies").value; data.proxy_type = $("#be-ptype").value;
+    }
+  }
+  if (on("color")) data.color = beColor;
+  if (on("os")) data.os = $("#be-os").value;
+  if (on("start_url")) data.start_url = $("#be-start_url").value.trim();
+  if (on("notes")) data.notes = $("#be-notes").value;
+  for (const k of ["webrtc", "canvas", "geolocation"]) if (on(k)) fp[k] = $(`#be-${k}`).value;
+  for (const k of ["economy", "block_images", "restore_tabs"]) if (on(k)) data[k] = $(`#be-${k}`).checked;
+  if (Object.keys(fp).length) data.fp = fp;
+  if (!Object.keys(data).length) { toast("Отметьте, что поменять", "info"); return; }
+  const btn = $("#bedit-go"); btn.disabled = true;
+  try {
+    const r = await call("bulk_update", S.beditFor, data);
+    if (!r.ok) { toast(r.error, "err"); return; }
+    toast(r.message, r.skipped ? "info" : "ok");
+    closeOverlays();
+    loadProfiles();
+  } finally { btn.disabled = false; }
+}
+
+/* ---------------------------------------------------------------- settings: statuses, trash, theme */
+function renderStatusEdit(list) {
+  S.statusDraft = list.map((s) => ({ ...s, old: s.old ?? s.name }));
+  $("#status-edit").innerHTML = S.statusDraft.map((s, i) => `<div class="status-row" data-si="${i}">
+    <input value="${esc(s.name)}" data-sname maxlength="30">
+    <div class="colors small">${S.colors.slice(1).map((c) => `<button type="button" data-scolor="${c}" class="${c === s.color ? "active" : ""}" style="background:${c};outline-color:${c}"></button>`).join("")}</div>
+    <button class="icon-btn" data-sdel title="Удалить">${icon("trash")}</button></div>`).join("");
+}
+function renderTrash(list) {
+  $("#trash-list").innerHTML = (list || []).map((t) => `<div class="backup-item" data-trash="${esc(t.key)}">
+      ${icon(OS_ICON[t.os] || "globe")}<div class="grow"><b>${esc(t.name)}</b><small class="muted">${t.folder ? `${esc(t.folder)} · ` : ""}удалён ${esc(ago(t.deleted))}</small></div>
+      <button class="btn btn-sm btn-ghost" data-trestore>${icon("refresh")}Восстановить</button>
+      <button class="icon-btn" data-tpurge title="Удалить навсегда">${icon("x")}</button></div>`).join("")
+    || `<p class="muted small">Корзина пуста</p>`;
+}
+function applyTheme(theme) {
+  const dark = theme === "system" ? matchMedia("(prefers-color-scheme: dark)").matches : theme !== "light";
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  S.theme = theme;
+}
+
+/* ---------------------------------------------------------------- hotkeys */
+function typingIn(e) { return e.target.closest("input, textarea, select, [contenteditable]"); }
+function anyOverlay() { return $$(".overlay").some((o) => !o.hidden) || !$("#lock").hidden; }
+function hotkeys(e) {
+  if (S.page !== "profiles" || anyOverlay()) return;
+  const k = e.key.toLowerCase(), ids = [...S.selected];
+  if (e.ctrlKey && k === "a" && !typingIn(e)) { e.preventDefault(); filteredProfiles().forEach((p) => S.selected.add(p.id)); renderProfiles(); return; }
+  if (typingIn(e)) return;
+  if (e.ctrlKey && e.key === "Enter" && ids.length) { e.preventDefault(); menuAction("start", ids); return; }
+  if (e.ctrlKey && e.key === "." && ids.length) { e.preventDefault(); menuAction("stop", ids); return; }
+  if (e.ctrlKey && k === "e" && ids.length) { e.preventDefault(); ids.length === 1 ? openDrawer(ids[0]) : openBulkEdit(ids); return; }
+  if (e.key === "Delete" && ids.length) { e.preventDefault(); menuAction("delete", ids); return; }
+  if (e.key === "Escape" && ids.length) { S.selected.clear(); renderProfiles(); }
 }
 
 /* ---------------------------------------------------------------- schedule */
@@ -1045,6 +1232,8 @@ function bind() {
     if (e.target.closest("[data-menu]")) { e.stopPropagation(); menuFor === id ? closeMenu() : openMenu(e.target.closest("[data-menu]"), id); return; }
     if (e.target.closest("[data-edit]")) return openDrawer(id);
     if (e.target.closest("[data-pin]")) return menuAction("pin", [id]);
+    if (e.target.closest("[data-totp]")) return copyTotp(id);
+    if (e.target.closest("[data-pstatus]")) { e.stopPropagation(); return menuFor === "__status" ? closeMenu() : openStatusMenu(e.target.closest("[data-pstatus]"), [id]); }
   });
   $$("#profiles-table th[data-sort]").forEach((th) => th.addEventListener("click", () => {
     const k = th.dataset.sort;
@@ -1086,8 +1275,9 @@ function bind() {
     renderProfiles();
   });
   $("#row-menu").addEventListener("click", (e) => { const w = e.target.closest("[data-w]"); if (w) return arrangeWindows(w.dataset.w); });
+  $("#row-menu").addEventListener("click", (e) => { const s = e.target.closest("[data-st]"); if (s) setStatus(s.dataset.st); });
   $("#row-menu").addEventListener("click", (e) => { const b = e.target.closest("[data-m]"); if (b) { const id = menuFor; closeMenu(); menuAction(b.dataset.m, [id]); } });
-  document.addEventListener("click", (e) => { if (!e.target.closest("#row-menu") && !e.target.closest("[data-menu]")) closeMenu(); });
+  document.addEventListener("click", (e) => { if (!e.target.closest("#row-menu") && !e.target.closest("[data-menu]") && !e.target.closest("[data-pstatus]")) closeMenu(); });
   window.addEventListener("resize", closeMenu);
   $(".table-card").addEventListener("scroll", closeMenu);
 
@@ -1105,6 +1295,7 @@ function bind() {
     if (a === "cookies") return openCookies([...S.selected], "import");
     if (a === "script") return openScripts([...S.selected]);
     if (a === "warmup") return menuAction("warmup", [...S.selected]);
+    if (a === "status") { e.stopPropagation(); return openStatusMenu(b, [...S.selected]); }
     menuAction(a, [...S.selected]);
   });
 
@@ -1142,6 +1333,45 @@ function bind() {
     }
   });
   $("#check-all-px").addEventListener("change", (e) => { S.proxies.forEach((x) => (e.target.checked ? S.selectedPx.add(x.id) : S.selectedPx.delete(x.id))); loadProxies(); });
+
+  // account tab
+  $("#profile-form").totp.addEventListener("input", () => { clearTimeout(S.totpDeb); S.totpDeb = setTimeout(updateTotp, 300); });
+  $("#totp-copy").onclick = async () => { const c = $("#totp-code").dataset.code; if (c && await copyText(c)) toast(`Код ${c} скопирован`); };
+  $("#pw-eye").onclick = () => { const i = $("#profile-form").password; i.type = i.type === "password" ? "text" : "password"; };
+  $$("[data-copyf]").forEach((b) => b.addEventListener("click", async () => { const v = $("#profile-form")[b.dataset.copyf].value; if (v && await copyText(v)) toast("Скопировано"); }));
+  $("#drawer-tabs").addEventListener("click", (e) => { if (e.target.closest("[data-tab='journal']") && S.editing) loadJournal(S.editing); });
+  // bulk edit
+  $("#bedit-overlay").addEventListener("change", (e) => {
+    const row = e.target.closest(".bedit-row");
+    if (row && !e.target.matches("[data-be]")) $("[data-be]", row).checked = true;
+    renderBedit();
+  });
+  $("#bedit-overlay").addEventListener("input", (e) => { const row = e.target.closest(".bedit-row"); if (row && e.target.matches("input:not([type=checkbox]), textarea")) { $("[data-be]", row).checked = true; renderBedit(); } });
+  $("#be-colors").addEventListener("click", (e) => { const b = e.target.closest("[data-becolor]"); if (b) { beColor = b.dataset.becolor; renderBeColors(); $("[data-be=color]").checked = true; renderBedit(); } });
+  $("#bedit-go").onclick = doBulkEdit;
+  // statuses editor
+  $("#status-edit").addEventListener("input", (e) => { const row = e.target.closest("[data-si]"); if (row && e.target.matches("[data-sname]")) S.statusDraft[row.dataset.si].name = e.target.value; });
+  $("#status-edit").addEventListener("click", (e) => {
+    const row = e.target.closest("[data-si]"); if (!row) return;
+    const i = Number(row.dataset.si);
+    if (e.target.closest("[data-scolor]")) { S.statusDraft[i].color = e.target.closest("[data-scolor]").dataset.scolor; renderStatusEdit(S.statusDraft); }
+    if (e.target.closest("[data-sdel]")) { S.statusDraft.splice(i, 1); renderStatusEdit(S.statusDraft); }
+  });
+  $("#status-add").onclick = () => { S.statusDraft.push({ name: "", color: S.colors[1 + (S.statusDraft.length % (S.colors.length - 1))], old: "" }); renderStatusEdit(S.statusDraft); $$("#status-edit [data-sname]").at(-1).focus(); };
+  $("#status-save").onclick = async () => {
+    const r = await call("save_statuses", S.statusDraft);
+    if (!r.ok) { toast(r.error, "err"); return; }
+    S.statuses = r.statuses; renderStatusEdit(S.statuses); toast("Статусы сохранены"); loadProfiles();
+  };
+  // trash
+  $("#trash-list").addEventListener("click", async (e) => {
+    const it = e.target.closest("[data-trash]"); if (!it) return;
+    if (e.target.closest("[data-trestore]")) { const r = await call("restore_trash", [it.dataset.trash]); toast(r.ok ? "Профиль восстановлен" : r.error, r.ok ? "ok" : "err"); loadProfiles(); loadSettings(); }
+    if (e.target.closest("[data-tpurge]") && await confirmBox("Удалить навсегда?", "Профиль, его cookies и отпечаток будут стёрты без возможности восстановления.")) { await call("purge_trash", [it.dataset.trash]); loadSettings(); }
+  });
+  $("#trash-empty").onclick = async () => { if (await confirmBox("Очистить корзину?", "Все профили в корзине будут стёрты без возможности восстановления.", "Очистить")) { const r = await call("purge_trash", null); toast(`Удалено навсегда: ${r.count}`); loadSettings(); } };
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (S.theme === "system") applyTheme("system"); });
+  document.addEventListener("keydown", hotkeys, true);
 
   // synchronizer
   $("#btn-sync").onclick = openSync;
@@ -1273,12 +1503,15 @@ async function boot() {
   S.native = !!info.native;
   try { $("#tz-list").innerHTML = Intl.supportedValuesOf("timeZone").map((z) => `<option value="${z}">`).join(""); } catch (_) { /* old engine */ }
   $("#btn-data-dir").title = info.data_dir;
+  applyTheme(info.theme || "dark");
+  S.statuses = info.statuses || [];
   if (info.locked) { showLock(true); return; }
   await bootUnlocked();
 }
 async function bootUnlocked() {
   S.booted = true;
   S.fpDefaults = await call("fp_defaults");
+  if (!S.statuses.length) S.statuses = (await call("get_settings")).statuses || [];
   renderSetup(await call("setup_status"));
   call("get_settings").then((st) => { $("#btn-lock").hidden = !st.password_set; renderUpdate(st.update); });
   await loadProfiles();

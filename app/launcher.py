@@ -9,7 +9,7 @@ from concurrent.futures import Future
 from dataclasses import asdict
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import fpconfig
+from . import fpconfig, totp
 from .proxy import ProxyInfo, Socks5Bridge, check_proxy, exit_ip as lookup_exit_ip, parse_proxy
 from .storage import SECRET_FIELDS, Profile
 
@@ -155,6 +155,9 @@ class BrowserSession(threading.Thread):
         pid = self.profile.id
         self.on_status(pid, f"работает · скрипт {name}…")
         info = {k: v for k, v in asdict(self.profile).items() if k not in SECRET_FIELDS}
+        info["password"] = self.profile.password            # account data is for the script's own use
+        secret = self.profile.totp
+        info["totp"] = (lambda: totp.code(secret)[0]) if secret else None   # current 2FA code
         page = ctx.pages[-1] if ctx.pages else ctx.new_page()
 
         def log(text: Any) -> None:

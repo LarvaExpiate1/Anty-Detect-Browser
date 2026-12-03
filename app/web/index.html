@@ -145,6 +145,7 @@
           <h3><span data-icon="play"></span>Запуск профилей</h3>
           <label class="toggle-row"><div><b>Проверять прокси перед запуском</b><small>Если прокси не отвечает, профиль не откроется, а в статусе будет ошибка. IP заодно передаётся в браузер, это ускоряет старт</small></div><span class="toggle"><input type="checkbox" data-set="check_proxy_before_launch"><i></i></span></label>
           <label class="toggle-row"><div><b>Автозамена мёртвого прокси</b><small>Если прокси не ответил при запуске, профилю назначится рабочий прокси из списка (сначала свободные)</small></div><span class="toggle"><input type="checkbox" data-set="proxy_autoreplace"><i></i></span></label>
+          <label class="field"><span>Одновременно запущено не больше <small class="faint">(0: без ограничения, остальные ждут в очереди)</small></span><input type="number" min="0" max="200" data-set="max_running"></label>
           <label class="field"><span>Поисковик в адресной строке</span><select data-set="search_engine" id="search-engine"></select></label>
           <label class="field"><span>Сайты для «Проверить отпечаток» (по одному на строку)</span><textarea rows="3" data-set="check_sites" data-list></textarea></label>
         </div>
@@ -182,6 +183,39 @@
           <div class="task-list" id="task-list"></div>
           <button class="btn btn-primary btn-sm" id="task-add"><span data-icon="plus"></span>Добавить задачу</button>
           <div style="height:12px"></div>
+        </div>
+
+        <div class="set-card">
+          <h3><span data-icon="tag"></span>Статусы профилей</h3>
+          <p class="muted small">Метки состояния аккаунта: показываются рядом с названием, по ним можно фильтровать.</p>
+          <div class="status-edit" id="status-edit"></div>
+          <div class="btn-row">
+            <button class="btn btn-ghost btn-sm" id="status-add"><span data-icon="plus"></span>Добавить статус</button>
+            <button class="btn btn-primary btn-sm" id="status-save"><span data-icon="check"></span>Сохранить</button>
+          </div>
+        </div>
+
+        <div class="set-card">
+          <h3><span data-icon="trash"></span>Корзина</h3>
+          <label class="field"><span>Хранить удалённые профили, дней</span><input type="number" min="1" max="90" data-set="trash_days"></label>
+          <div class="backup-list" id="trash-list"></div>
+          <div class="btn-row"><button class="btn btn-ghost btn-sm" id="trash-empty"><span data-icon="trash"></span>Очистить корзину</button></div>
+        </div>
+
+        <div class="set-card">
+          <h3><span data-icon="sun"></span>Внешний вид</h3>
+          <label class="field"><span>Тема</span><select data-set="theme"><option value="dark">Тёмная</option><option value="light">Светлая</option><option value="system">Как в системе</option></select></label>
+          <h4 class="sub-h">Горячие клавиши</h4>
+          <div class="hotkeys">
+            <div><kbd>Ctrl</kbd>+<kbd>F</kbd><span>поиск</span></div>
+            <div><kbd>Ctrl</kbd>+<kbd>N</kbd><span>новый профиль</span></div>
+            <div><kbd>Ctrl</kbd>+<kbd>A</kbd><span>выделить все видимые</span></div>
+            <div><kbd>Ctrl</kbd>+<kbd>Enter</kbd><span>запустить выделенные</span></div>
+            <div><kbd>Ctrl</kbd>+<kbd>.</kbd><span>остановить выделенные</span></div>
+            <div><kbd>Ctrl</kbd>+<kbd>E</kbd><span>изменить (один) / массово</span></div>
+            <div><kbd>Del</kbd><span>удалить выделенные в корзину</span></div>
+            <div><kbd>Esc</kbd><span>закрыть окно, снять выделение</span></div>
+          </div>
         </div>
 
         <div class="set-card">
@@ -249,7 +283,9 @@
       <button class="tab" data-tab="proxy">Прокси</button>
       <button class="tab" data-tab="fp">Отпечаток</button>
       <button class="tab" data-tab="params">Параметры</button>
+      <button class="tab" data-tab="account">Аккаунт</button>
       <button class="tab" data-tab="adv">Дополнительно</button>
+      <button class="tab" data-tab="journal" id="tab-journal">Журнал</button>
     </div>
     <form class="drawer-body" id="profile-form" autocomplete="off">
       <div class="tab-pane" data-pane="main">
@@ -261,7 +297,10 @@
         <datalist id="folder-list"></datalist>
         <datalist id="tz-list"></datalist>
         <datalist id="screen-list"><option value="1920x1080"><option value="1366x768"><option value="1536x864"><option value="1440x900"><option value="1600x900"><option value="1280x720"><option value="1280x800"><option value="1680x1050"><option value="2560x1440"><option value="1920x1200"><option value="2560x1600"><option value="3840x2160"></datalist>
-        <div class="field"><span>Цвет метки</span><div class="colors" id="colors"></div></div>
+        <div class="row2">
+          <label class="field"><span>Статус</span><select name="status" id="f-status"></select></label>
+          <div class="field grow"><span>Цвет метки</span><div class="colors" id="colors"></div></div>
+        </div>
         <label class="field"><span>Стартовая страница</span><input name="start_url" placeholder="https://github.com"></label>
         <label class="field"><span>Заметка</span><textarea name="notes" rows="4" placeholder="Любая информация о профиле"></textarea></label>
       </div>
@@ -326,6 +365,21 @@
         <label class="field"><span>Параметры командной строки браузера</span><input data-fpv="args" placeholder="например: --width 1280"></label>
         <label class="field"><span>about:config <small class="faint">(одна настройка на строку: key = value)</small></span><textarea rows="3" class="code-area" data-fpv="prefs" placeholder="media.autoplay.default = 5"></textarea></label>
         <p class="hint">Память устройства, MAC-адрес и имя устройства Firefox сайтам не сообщает, а шрифты, аудио и Client Rects Camoufox подменяет сам в рамках отпечатка, поэтому отдельных настроек для них нет.</p>
+      </div>
+      <div class="tab-pane" data-pane="account" hidden>
+        <p class="hint" style="margin-top:0">Данные аккаунта сайта, для которого этот профиль. Пароль и ключ 2FA хранятся зашифрованными (Windows),
+          в скриптах доступны как profile["login"], profile["password"] и profile["totp"]().</p>
+        <label class="field"><span>Логин / почта / телефон</span><div class="inline"><input name="login" autocomplete="off"><button type="button" class="btn btn-ghost" data-copyf="login" title="Копировать"><span data-icon="copy"></span></button></div></label>
+        <label class="field"><span>Пароль</span><div class="inline"><input name="password" type="password" autocomplete="new-password"><button type="button" class="btn btn-ghost" id="pw-eye" title="Показать"><span data-icon="eye"></span></button><button type="button" class="btn btn-ghost" data-copyf="password" title="Копировать"><span data-icon="copy"></span></button></div></label>
+        <label class="field"><span>Ключ 2FA <small class="faint">(base32 из настройки двухфакторной защиты или ссылка otpauth://)</small></span><input name="totp" autocomplete="off" placeholder="JBSWY3DPEHPK3PXP"></label>
+        <div class="totp-box" id="totp-box" hidden>
+          <div><div class="totp-code" id="totp-code">——— ———</div><div class="totp-bar"><i id="totp-bar"></i></div></div>
+          <button type="button" class="btn btn-ghost btn-sm" id="totp-copy"><span data-icon="copy"></span>Копировать код</button>
+        </div>
+        <p class="err-text small" id="totp-err" hidden></p>
+      </div>
+      <div class="tab-pane" data-pane="journal" hidden>
+        <div class="journal" id="journal"></div>
       </div>
       <div class="tab-pane" data-pane="adv" hidden>
         <label class="toggle-row"><div><b>Подстройка под IP</b><small>Часовой пояс, геолокация и язык по IP прокси</small></div><span class="toggle"><input type="checkbox" name="geoip"><i></i></span></label>
@@ -454,6 +508,38 @@
   </div>
 </div>
 
+<!-- modal: bulk edit -->
+<div class="overlay center" id="bedit-overlay" hidden>
+  <div class="modal">
+    <div class="drawer-head"><h2 id="bedit-title">Массовое редактирование</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
+    <div class="modal-body bedit">
+      <p class="muted small" style="margin-top:0">Меняются только отмеченные поля. У запущенных профилей меняются лишь папка, статус, цвет, теги и заметка.</p>
+      <div class="bedit-row"><input type="checkbox" data-be="folder"><label class="field"><span>Папка</span><input id="be-folder" list="folder-list" placeholder="пусто: убрать из папки"></label></div>
+      <div class="bedit-row"><input type="checkbox" data-be="status"><label class="field"><span>Статус</span><select id="be-status"></select></label></div>
+      <div class="bedit-row"><input type="checkbox" data-be="tags"><div class="field"><span>Теги</span>
+        <div class="inline"><select id="be-tags-mode" style="width:150px"><option value="add">добавить</option><option value="remove">убрать</option><option value="replace">заменить все на</option></select><input id="be-tags" placeholder="через запятую"></div></div></div>
+      <div class="bedit-row"><input type="checkbox" data-be="proxy"><div class="field"><span>Прокси</span>
+        <div class="inline"><select id="be-proxy-mode" style="width:190px"><option value="list">по кругу из списка ниже</option><option value="saved">по кругу из сохранённых</option><option value="none">убрать прокси</option></select>
+        <select id="be-ptype" style="width:110px"><option value="http">HTTP</option><option value="socks5">SOCKS5</option><option value="socks4">SOCKS4</option></select></div>
+        <textarea class="code-area" id="be-proxies" rows="3" placeholder="host:port:user:pass, по одному на строку"></textarea></div></div>
+      <div class="bedit-row"><input type="checkbox" data-be="color"><div class="field"><span>Цвет метки</span><div class="colors" id="be-colors"></div></div></div>
+      <div class="bedit-row"><input type="checkbox" data-be="os"><label class="field"><span>ОС <small class="faint">(сгенерирует новый отпечаток)</small></span><select id="be-os"><option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux</option></select></label></div>
+      <div class="bedit-row"><input type="checkbox" data-be="start_url"><label class="field"><span>Стартовая страница</span><input id="be-start_url" placeholder="https://..."></label></div>
+      <div class="bedit-row"><input type="checkbox" data-be="notes"><label class="field"><span>Заметка</span><input id="be-notes"></label></div>
+      <div class="bedit-row"><input type="checkbox" data-be="webrtc"><label class="field"><span>WebRTC</span><select id="be-webrtc"><option value="auto">IP прокси</option><option value="off">отключить</option></select></label></div>
+      <div class="bedit-row"><input type="checkbox" data-be="canvas"><label class="field"><span>Canvas</span><select id="be-canvas"><option value="auto">авто</option><option value="noise">шум</option><option value="real">реальный</option></select></label></div>
+      <div class="bedit-row"><input type="checkbox" data-be="geolocation"><label class="field"><span>Геолокация</span><select id="be-geolocation"><option value="auto">по IP</option><option value="ask">спрашивать</option><option value="block">запретить</option></select></label></div>
+      <div class="bedit-row"><input type="checkbox" data-be="economy"><label class="check-row"><input type="checkbox" id="be-economy"> Экономия памяти</label></div>
+      <div class="bedit-row"><input type="checkbox" data-be="block_images"><label class="check-row"><input type="checkbox" id="be-block_images"> Не загружать картинки</label></div>
+      <div class="bedit-row"><input type="checkbox" data-be="restore_tabs"><label class="check-row"><input type="checkbox" id="be-restore_tabs"> Восстанавливать вкладки</label></div>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button class="btn btn-primary" id="bedit-go"><span data-icon="check"></span>Применить</button>
+    </div>
+  </div>
+</div>
+
 <!-- modal: synchronizer -->
 <div class="overlay center" id="sync-overlay" hidden>
   <div class="modal">
@@ -464,6 +550,8 @@
         могут быть разного размера. Профили должны быть запущены.</p>
       <label class="field"><span>Ведущий профиль</span><select id="sync-leader"></select></label>
       <div class="field"><span>Ведомые профили</span><div class="sync-list" id="sync-followers"></div></div>
+      <label class="field"><span>Случайная задержка у ведомых перед каждым действием, мс <small class="faint">(0: сразу)</small></span><input type="number" id="sync-delay" min="0" max="10000" step="100"></label>
+      <p class="hint">Спинтакс: напишите в ведущем <code>{Привет|Здравствуйте}, {друг|коллега}</code>, и каждый ведомый напечатает свой вариант.</p>
       <label class="check-row"><input type="checkbox" id="sync-arrange" checked> Разложить окна сеткой (Windows)</label>
     </div>
     <div class="drawer-foot">

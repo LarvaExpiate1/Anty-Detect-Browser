@@ -8,7 +8,9 @@ A script is a normal Python file with a function
 
 Every argument is optional: declare only what you need. `page` and `context` are
 Playwright sync objects (https://playwright.dev/python/docs/api/class-page),
-`profile` is a dict with the profile settings, `log(text)` shows text in the status column.
+`profile` is a dict with the profile settings and account data: profile["login"],
+profile["password"], profile["totp"]() returns the current 2FA code (None without a key).
+`log(text)` shows text in the status column.
 The script runs in the profile's own thread, so it may block as long as it needs.
 """
 from __future__ import annotations

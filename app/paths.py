@@ -27,6 +27,7 @@ DATA_DIR = _data_dir()
 PROFILES_DIR = DATA_DIR / "profiles"
 EXTENSIONS_DIR = DATA_DIR / "extensions"
 BACKUPS_DIR = DATA_DIR / "backups"
+TRASH_DIR = DATA_DIR / "trash"
 SCRIPTS_DIR = DATA_DIR / "scripts"
 UPDATES_DIR = DATA_DIR / "updates"
 PROXIES_FILE = DATA_DIR / "proxies.json"

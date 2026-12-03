@@ -14,7 +14,9 @@ before (address bar, bookmarks, back/forward) is sent right away.
 from __future__ import annotations
 
 import random
+import re
 import time
+import uuid
 from typing import Any, Callable, Dict, List, Optional
 
 Sink = Callable[[Dict[str, Any]], None]
@@ -115,6 +117,25 @@ SCROLL_JS = """([sel, x, y]) => {
 }"""
 
 _INTERACTIONS = ("click", "key", "select", "input")
+_SPIN = re.compile(r"\{([^{}]*\|[^{}]*)\}")
+
+
+def spin(text: str, seed: str) -> str:
+    """Spintax: "{Привет|Здравствуйте}, {друг|коллега}" -> one variant per follower.
+    The choice depends only on the seed and the group, so typing it letter by letter stays stable."""
+    n = [0]
+
+    def pick(m: "re.Match[str]") -> str:
+        n[0] += 1
+        options = m.group(1).split("|")
+        return random.Random(f"{seed}:{n[0]}:{m.group(1)}").choice(options)
+
+    return _SPIN.sub(pick, text)
+
+
+def spin_open(text: str) -> bool:
+    """A "{" not closed yet: the leader is still typing the variants."""
+    return text.rfind("{") > text.rfind("}")
 
 
 def _same_url(a: str, b: str) -> bool:
@@ -202,9 +223,11 @@ class Leader:
 class Follower:
     """Replays leader events; runs in the follower's session thread."""
 
-    def __init__(self, log: Optional[Callable[[str], None]] = None):
+    def __init__(self, log: Optional[Callable[[str], None]] = None, delay_max: int = 0):
         self.active = -1
         self.log = log or (lambda _t: None)
+        self.delay_max = max(0, int(delay_max))   # ms: random pause before each action
+        self.seed = uuid.uuid4().hex
 
     def apply(self, ctx, ev: Dict[str, Any]) -> None:
         try:
@@ -233,6 +256,10 @@ class Follower:
                 pages[i].close()
             return
         page = pages[min(i, len(pages) - 1)] if pages else ctx.new_page()
+        if t == "input" and spin_open(ev.get("value", "")):
+            return  # wait until the {a|b} group is closed
+        if self.delay_max and t in ("click", "input", "select", "key", "nav"):
+            page.wait_for_timeout(random.randint(0, self.delay_max))
         if i != self.active:
             self.active = i
             page.bring_to_front()
@@ -244,7 +271,7 @@ class Follower:
         elif t == "click":
             self._click(page, ev)
         elif t == "input":
-            self._type(page, ev)
+            self._type(page, {**ev, "value": spin(ev.get("value", ""), self.seed)})
         elif t == "select":
             page.locator("css=" + ev["sel"]).first.select_option(ev["values"], timeout=2000)
         elif t == "key":
