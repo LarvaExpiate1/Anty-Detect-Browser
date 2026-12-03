@@ -66,7 +66,7 @@ def main() -> None:
         background_color="#0e1016",
         text_select=False,
     )
-    api.window = window
+    api._window = window  # private: pywebview walks public js_api attributes
 
     def on_closing():
         n = api.running_count()
