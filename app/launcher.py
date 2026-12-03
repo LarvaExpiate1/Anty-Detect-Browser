@@ -9,7 +9,8 @@ from concurrent.futures import Future
 from dataclasses import asdict
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .proxy import ProxyInfo, Socks5Bridge, check_proxy, parse_proxy
+from . import fpconfig
+from .proxy import ProxyInfo, Socks5Bridge, check_proxy, exit_ip as lookup_exit_ip, parse_proxy
 from .storage import SECRET_FIELDS, Profile
 
 StatusCallback = Callable[[str, str], None]        # (profile_id, status text)
@@ -58,6 +59,7 @@ def build_options(profile: Profile, proxy: Optional[ProxyInfo], bridge_port: int
             if proxy.username:
                 p.update(username=proxy.username, password=proxy.password)
             opts["proxy"] = p
+    fpconfig.apply(opts, profile.fp, exit_ip, profile.geoip)
     return opts
 
 
@@ -205,6 +207,9 @@ class BrowserSession(threading.Thread):
             self.on_status(self.profile.id, "запуск…")
             proxy = parse_proxy(self.profile.proxy)
             ip = self._check_proxy(proxy)
+            if not ip and self.profile.geoip and fpconfig.needs_own_geo(fpconfig.normalize(self.profile.fp)):
+                self.on_status(self.profile.id, "определяю IP…")
+                ip = lookup_exit_ip(proxy, timeout=10, attempts=2)
             if self._stop.is_set():
                 return
             port = 0

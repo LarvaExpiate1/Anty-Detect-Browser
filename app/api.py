@@ -19,21 +19,21 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import __version__, backup, cookies, extensions, paths, scripts, secure
+from . import __version__, backup, cookies, extensions, fpconfig, paths, scripts, secure
 from .launcher import Launcher
 from .localapi import LocalApiServer
 from .proxy import check_proxy, parse_proxy
-from .setup import BrowserSetup
+from .setup import SEARCH_ENGINES, BrowserSetup, apply_search_engine
 from .storage import COLORS, OS_CHOICES, Profile, ProfileStore, ProxyStore, Settings, profile_from_dict
 from .updater import Updater
 
 EDITABLE = {"name", "os", "proxy", "change_ip_url", "start_url", "notes", "tags", "color", "pinned",
             "locale", "geoip", "block_webrtc", "block_images", "restore_tabs", "use_extensions", "economy",
-            "folder"}
+            "folder", "fp"}
 # settings the UI may change (password, token and bookkeeping have their own methods)
 USER_SETTINGS = {"check_proxy_before_launch": bool, "api_enabled": bool, "api_port": int,
                  "backup_enabled": bool, "backup_keep": int, "backup_with_browser_data": bool,
-                 "update_check": bool, "check_sites": list}
+                 "update_check": bool, "check_sites": list, "search_engine": str}
 # callable while the app is locked with a password
 UNLOCKED_METHODS = {"app_info", "unlock", "setup_status", "get_state", "running_count", "shutdown"}
 STATE_KEYS = ("state", "status_text", "running", "last_ip", "last_country", "launches", "last_launch")
@@ -87,6 +87,7 @@ class Api:
         self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="check")
         self._launcher = Launcher(self._on_status, self._on_exit, self._on_ip)
         self._setup = BrowserSetup()
+        self._setup.search_engine = self._settings.get("search_engine")
         self._setup.start()
         self._updater = Updater()
         if self._settings.get("update_check"):
@@ -224,6 +225,15 @@ class Api:
         return {"profiles": out, "setup": self._setup.status(), "update": self._updater.status(),
                 "backup": dict(self._backup_state)}
 
+    def fp_defaults(self) -> Dict[str, Any]:
+        return dict(fpconfig.DEFAULTS)
+
+    def list_gpus(self, os_name: str) -> List[Dict[str, str]]:
+        try:
+            return fpconfig.list_gpus(os_name)
+        except Exception:  # noqa: BLE001  camoufox not ready yet
+            return []
+
     def fingerprint(self, pid: str) -> Dict[str, Any]:
         p = self._profiles.get(pid)
         return p.fingerprint_info() if p else {"error": "профиль не найден"}
@@ -238,6 +248,8 @@ class Api:
             d["tags"] = list(dict.fromkeys(t.strip() for t in tags if str(t).strip()))
         if d.get("proxy"):
             d["proxy"] = parse_proxy(d["proxy"], data.get("proxy_type") or "http").url()
+        if "fp" in d:
+            d["fp"] = fpconfig.normalize(d["fp"] if isinstance(d["fp"], dict) else {})
         if d.get("os") and d["os"] not in OS_CHOICES:
             raise ValueError("Неизвестная ОС")
         if "color" in d and d["color"] not in COLORS:
@@ -255,6 +267,7 @@ class Api:
             d = self._clean(data)
             if not d.get("name"):
                 return _err("Введите название профиля")
+            fpconfig.check_gpu(fpconfig.normalize(d.get("fp")), d.get("os") or "windows")
             p = self._profiles.create(Profile(**d))
             if p.proxy:
                 self._proxies.add(p.proxy)
@@ -271,16 +284,25 @@ class Api:
                 d = self._clean(data)
                 running = self._launcher.is_running(pid)
                 if running and set(d) - {"name", "notes", "tags", "color", "pinned"}:
-                    if any(getattr(p, k) != v for k, v in d.items()
+                    if any((fpconfig.normalize(p.fp) if k == "fp" else getattr(p, k)) != v for k, v in d.items()
                            if k not in {"name", "notes", "tags", "color", "pinned"}):
                         return _err("Профиль запущен: остановите его, чтобы менять прокси и отпечаток")
                 if "name" in d and not d["name"]:
                     return _err("Введите название профиля")
-                old_os = p.os
+                old_os, old_screen = p.os, fpconfig.normalize(p.fp)
+                old_screen = (old_screen["screen"], old_screen["screen_value"])
+                fpconfig.check_gpu(fpconfig.normalize(d.get("fp", p.fp)), d.get("os") or p.os)
+                backup_fp = {k: getattr(p, k) for k in d}
                 for k, v in d.items():
                     setattr(p, k, v)
-                if p.os != old_os:
-                    p.regenerate_fingerprint()
+                new_screen = fpconfig.normalize(p.fp)
+                if p.os != old_os or (new_screen["screen"], new_screen["screen_value"]) != old_screen:
+                    try:
+                        p.regenerate_fingerprint()
+                    except Exception:
+                        for k, v in backup_fp.items():  # keep the old settings if no fingerprint fits
+                            setattr(p, k, v)
+                        raise
                 self._profiles.save(p)
                 if p.proxy:
                     self._proxies.add(p.proxy)
@@ -681,7 +703,8 @@ class Api:
                 "password_set": bool(self._settings.get("password_hash")),
                 "encryption": secure.AVAILABLE, "last_backup": self._settings.get("last_backup"),
                 "backups": backup.list_backups(), "data_dir": str(paths.DATA_DIR),
-                "scripts_dir": str(paths.SCRIPTS_DIR), "update": self._updater.status()}
+                "scripts_dir": str(paths.SCRIPTS_DIR), "update": self._updater.status(),
+                "search_engines": list(SEARCH_ENGINES)}
 
     def set_settings(self, data: Dict[str, Any]) -> Dict[str, Any]:
         clean: Dict[str, Any] = {}
@@ -692,6 +715,10 @@ class Api:
             if kind is list:
                 v = [str(x).strip() for x in (v if isinstance(v, list) else str(v).splitlines()) if str(x).strip()]
                 v = [x if "://" in x else "https://" + x for x in v][:20]
+            elif kind is str:
+                v = str(v)
+                if k == "search_engine" and v not in SEARCH_ENGINES:
+                    return _err("Неизвестный поисковик")
             elif kind is int:
                 try:
                     v = int(v)
@@ -706,6 +733,13 @@ class Api:
             clean["backup_keep"] = max(1, min(50, clean["backup_keep"]))
         api_changed = any(k in clean and clean[k] != self._settings.get(k) for k in ("api_enabled", "api_port"))
         self._settings.update(**clean)
+        if "search_engine" in clean:
+            self._setup.search_engine = clean["search_engine"]
+            if self._setup.ready:
+                try:
+                    apply_search_engine(clean["search_engine"])
+                except Exception as exc:  # noqa: BLE001
+                    return _err(f"Не удалось сменить поисковик: {exc}")
         if api_changed:
             err = self._restart_localapi()
             if err:

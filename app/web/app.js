@@ -107,6 +107,8 @@ const S = {
   native: false,
   settings: null,
   updateHidden: false,
+  fpDefaults: {},
+  gpuCache: {},
   lastBackupMsg: "",
   locked: false,
 };
@@ -409,7 +411,35 @@ function setColor(c) {
   S.form.color = c;
   $("#colors").innerHTML = S.colors.map((x) => `<button type="button" data-color="${x}" class="${x === c ? "active" : ""}" title="${x ? "" : "Без цвета"}" style="${x ? `background:${x};outline-color:${x}` : ""}">${x ? "" : icon("x")}</button>`).join("");
 }
-function setOs(os) { S.form.os = os; setSeg($("#os-cards"), "os", os); renderFp(); }
+function setOs(os) { S.form.os = os; setSeg($("#os-cards"), "os", os); renderFp(); loadGpus(); }
+
+/* ---- fingerprint parameters (tab "Параметры") */
+async function loadGpus() {
+  const os = S.form.os;
+  const list = S.gpuCache[os] || await call("list_gpus", os);
+  if (list.length) S.gpuCache[os] = list;
+  if (S.form.os !== os) return;
+  const sel = $("[data-fpv=gpu]");
+  sel.innerHTML = list.length ? list.map((g) => `<option value="${esc(g.value)}">${esc(g.vendor)} · ${esc(g.renderer)}</option>`).join("")
+    : `<option value="">Список появится, когда браузер будет готов</option>`;
+  const fp = S.form.fp;
+  if (fp.gpu && !list.some((g) => g.value === fp.gpu)) { fp.gpu = ""; if (fp.webgl_info === "manual") fp.webgl_info = "auto"; }
+  if (!fp.gpu && list.length) fp.gpu = list[0].value;
+  renderParams();
+}
+function renderParams() {
+  const fp = S.form.fp, pane = $("[data-pane=params]");
+  $$("[data-fp]", pane).forEach((g) => setSeg(g, "v", String(fp[g.dataset.fp])));
+  $$("[data-fpv]", pane).forEach((el) => { if (document.activeElement !== el) el.value = fp[el.dataset.fpv] ?? ""; });
+  $$("[data-fpb]", pane).forEach((el) => { el.checked = !!fp[el.dataset.fpb]; });
+  $$("[data-show]", pane).forEach((el) => { const [k, v] = el.dataset.show.split(":"); el.hidden = String(fp[k]) !== v; });
+}
+function collectFp() {
+  const fp = { ...S.form.fp };
+  $$("[data-pane=params] [data-fpv]").forEach((el) => { fp[el.dataset.fpv] = el.value; });
+  $$("[data-pane=params] [data-fpb]").forEach((el) => { fp[el.dataset.fpb] = el.checked; });
+  return fp;
+}
 
 async function renderFp() {
   const card = $("#fp-card");
@@ -446,6 +476,8 @@ async function openDrawer(id = null) {
   f.change_ip_url.value = p.change_ip_url || ""; f.restore_tabs.checked = p.restore_tabs; f.use_extensions.checked = p.use_extensions; f.economy.checked = p.economy;
   $("#tabs-info").textContent = p.tabs ? `(сейчас сохранено: ${p.tabs})` : "";
   setColor(p.color || "");
+  S.form.fp = { ...S.fpDefaults, ...(p.fp || {}) };
+  renderParams();
   S.proxies = await call("list_proxies");
   $("#cnt-proxies").textContent = S.proxies.length;
   const sel = $("#proxy-select");
@@ -478,6 +510,7 @@ async function saveProfile() {
     block_images: f.block_images.checked, os: S.form.os, ...currentProxy(),
     change_ip_url: S.form.proxyMode === "none" ? "" : f.change_ip_url.value.trim(), color: S.form.color,
     restore_tabs: f.restore_tabs.checked, use_extensions: f.use_extensions.checked, economy: f.economy.checked,
+    fp: collectFp(),
   };
   if (!data.name.trim()) { switchTab("main"); f.name.focus(); toast("Введите название профиля", "err"); return; }
   if (S.form.proxyMode !== "none" && !data.proxy) { switchTab("proxy"); toast("Укажите прокси", "err"); return; }
@@ -724,6 +757,7 @@ function fmtSize(b) { return b > 1048576 ? `${(b / 1048576).toFixed(1)} МБ` : 
 
 async function loadSettings() {
   const st = S.settings = await call("get_settings");
+  $("#search-engine").innerHTML = (st.search_engines || []).map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
   $$("[data-set]").forEach((el) => {
     const v = st[el.dataset.set];
     if (el.type === "checkbox") el.checked = !!v;
@@ -910,6 +944,14 @@ function bind() {
   $("#proxy-mode").addEventListener("click", (e) => { const b = e.target.closest("[data-mode]"); if (b) setProxyMode(b.dataset.mode); });
   $("#proxy-type").addEventListener("click", (e) => { const b = e.target.closest("[data-type]"); if (b) { S.form.proxyType = b.dataset.type; setSeg($("#proxy-type"), "type", b.dataset.type); } });
   $("#os-cards").addEventListener("click", (e) => { const b = e.target.closest("[data-os]"); if (b) setOs(b.dataset.os); });
+  const params = $("[data-pane=params]");
+  params.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-fp] [data-v]"); if (!b) return;
+    S.form.fp = collectFp();
+    S.form.fp[b.closest("[data-fp]").dataset.fp] = b.dataset.v;
+    renderParams();
+  });
+  params.addEventListener("change", (e) => { if (e.target.matches("[data-fpb], [data-fpv]")) { S.form.fp = collectFp(); renderParams(); } });
   $("#btn-test-proxy").onclick = testProxy;
   $("#btn-save").onclick = saveProfile;
   $("#btn-regen").onclick = async () => { if (S.editing) { await call("regenerate_fingerprints", [S.editing]); toast("Новый отпечаток сгенерирован"); renderFp(); } };
@@ -1032,12 +1074,14 @@ async function boot() {
   $("#version").textContent = `v${info.version}`;
   S.colors = info.colors;
   S.native = !!info.native;
+  try { $("#tz-list").innerHTML = Intl.supportedValuesOf("timeZone").map((z) => `<option value="${z}">`).join(""); } catch (_) { /* old engine */ }
   $("#btn-data-dir").title = info.data_dir;
   if (info.locked) { showLock(true); return; }
   await bootUnlocked();
 }
 async function bootUnlocked() {
   S.booted = true;
+  S.fpDefaults = await call("fp_defaults");
   renderSetup(await call("setup_status"));
   call("get_settings").then((st) => { $("#btn-lock").hidden = !st.password_set; renderUpdate(st.update); });
   await loadProfiles();

@@ -31,7 +31,7 @@ def selftest() -> int:
 
     for mod in ("webview", "camoufox.sync_api", "camoufox.fingerprints", "playwright.sync_api",
                 "maxminddb", "socks", "app.api", "app.localapi", "app.backup", "app.updater",
-                "app.scripts", "app.secure"):
+                "app.scripts", "app.secure", "app.fpconfig"):
         importlib.import_module(mod)
     from playwright._impl._driver import compute_driver_executable
 

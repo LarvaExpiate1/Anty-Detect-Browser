@@ -19,8 +19,49 @@ def import_camoufox() -> None:
         import camoufox.sync_api  # noqa: F401
 
 
+SEARCH_ENGINES = {
+    "DuckDuckGo": "https://duckduckgo.com/?q={searchTerms}",
+    "Google": "https://www.google.com/search?q={searchTerms}",
+    "Bing": "https://www.bing.com/search?q={searchTerms}",
+    "Yandex": "https://yandex.ru/search/?text={searchTerms}",
+    "Startpage": "https://www.startpage.com/do/search?query={searchTerms}",
+}
+
+
+def apply_search_engine(default: str) -> bool:
+    """Camoufox ships a placeholder engine "None" that sends searches to http://127.0.0.1, so
+    typing words in the address bar ends on "Unable to connect". Put real engines into the
+    browser's policies.json (read at every browser start). Returns True if the file changed."""
+    import json
+
+    from camoufox.pkgman import camoufox_path
+
+    if default not in SEARCH_ENGINES:
+        default = "DuckDuckGo"
+    changed = False
+    root = camoufox_path(download_if_missing=False)
+    for f in root.rglob("policies.json"):
+        if f.parent.name != "distribution":
+            continue
+        data = json.loads(f.read_text(encoding="utf-8"))
+        se = data.setdefault("policies", {}).setdefault("SearchEngines", {})
+        new = dict(se)
+        new["Remove"] = [n for n in se.get("Remove", []) if n not in SEARCH_ENGINES]
+        new["Add"] = [{"Name": name, "Description": name, "Alias": "", "Method": "GET", "URLTemplate": url}
+                      for name, url in SEARCH_ENGINES.items()]
+        new["Default"] = default
+        if new != se:
+            data["policies"]["SearchEngines"] = new
+            tmp = f.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(f)
+            changed = True
+    return changed
+
+
 class BrowserSetup:
     def __init__(self) -> None:
+        self.search_engine = "DuckDuckGo"
         self.state = "checking"     # checking | downloading | ready | error
         self.message = "Проверяю браузер…"
         self._lock = threading.Lock()
@@ -69,6 +110,10 @@ class BrowserSetup:
             from camoufox.fingerprints import _generator
 
             _generator()  # warm up: the first profile is then created instantly
+            try:
+                apply_search_engine(self.search_engine)
+            except Exception:  # noqa: BLE001  not fatal: only the address-bar search is affected
+                traceback.print_exc()
             self._set("ready", "Браузер готов")
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()

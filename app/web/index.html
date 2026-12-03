@@ -135,6 +135,7 @@
         <div class="set-card">
           <h3><span data-icon="play"></span>Запуск профилей</h3>
           <label class="toggle-row"><div><b>Проверять прокси перед запуском</b><small>Если прокси не отвечает, профиль не откроется, а в статусе будет ошибка. IP заодно передаётся в браузер, это ускоряет старт</small></div><span class="toggle"><input type="checkbox" data-set="check_proxy_before_launch"><i></i></span></label>
+          <label class="field"><span>Поисковик в адресной строке</span><select data-set="search_engine" id="search-engine"></select></label>
           <label class="field"><span>Сайты для «Проверить отпечаток» (по одному на строку)</span><textarea rows="3" data-set="check_sites" data-list></textarea></label>
         </div>
 
@@ -219,6 +220,7 @@
       <button class="tab active" data-tab="main">Основное</button>
       <button class="tab" data-tab="proxy">Прокси</button>
       <button class="tab" data-tab="fp">Отпечаток</button>
+      <button class="tab" data-tab="params">Параметры</button>
       <button class="tab" data-tab="adv">Дополнительно</button>
     </div>
     <form class="drawer-body" id="profile-form" autocomplete="off">
@@ -229,6 +231,8 @@
           <label class="field"><span>Теги</span><input name="tags" placeholder="через запятую: github, работа"></label>
         </div>
         <datalist id="folder-list"></datalist>
+        <datalist id="tz-list"></datalist>
+        <datalist id="screen-list"><option value="1920x1080"><option value="1366x768"><option value="1536x864"><option value="1440x900"><option value="1600x900"><option value="1280x720"><option value="1280x800"><option value="1680x1050"><option value="2560x1440"><option value="1920x1200"><option value="2560x1600"><option value="3840x2160"></datalist>
         <div class="field"><span>Цвет метки</span><div class="colors" id="colors"></div></div>
         <label class="field"><span>Стартовая страница</span><input name="start_url" placeholder="https://github.com"></label>
         <label class="field"><span>Заметка</span><textarea name="notes" rows="4" placeholder="Любая информация о профиле"></textarea></label>
@@ -272,6 +276,29 @@
         <div class="fp-card" id="fp-card"></div>
         <button type="button" class="btn btn-ghost" id="btn-regen" hidden><span data-icon="refresh"></span>Сгенерировать новый отпечаток</button>
       </div>
+      <div class="tab-pane" data-pane="params" hidden>
+        <h4 class="p-head">Основные параметры железа</h4>
+        <div class="p-row"><div class="p-label"><b>WebRTC</b><small>Какой IP видят сайты через WebRTC</small></div><div class="p-ctl"><div class="segmented small" data-fp="webrtc"><button type="button" data-v="auto">IP прокси</button><button type="button" data-v="manual">Вручную</button><button type="button" data-v="off">Отключить</button></div><input class="p-in" data-fpv="webrtc_ip" data-show="webrtc:manual" placeholder="IP, например 1.2.3.4"></div></div>
+        <div class="p-row"><div class="p-label"><b>Canvas</b><small>Шум меняет хэш canvas. Авто: шум включается, если GPU или ОС отпечатка не совпадают с вашими</small></div><div class="p-ctl"><div class="segmented small" data-fp="canvas"><button type="button" data-v="auto">Авто</button><button type="button" data-v="noise">Шум</button><button type="button" data-v="real">Реальный</button></div></div></div>
+        <div class="p-row"><div class="p-label"><b>WebGL</b></div><div class="p-ctl"><div class="segmented small" data-fp="webgl"><button type="button" data-v="auto">Включён</button><button type="button" data-v="off">Отключить</button></div></div></div>
+        <div class="p-row"><div class="p-label"><b>WebGL Info</b><small>Vendor и Renderer видеокарты</small></div><div class="p-ctl"><div class="segmented small" data-fp="webgl_info"><button type="button" data-v="auto">Авто</button><button type="button" data-v="manual">Вручную</button></div><select class="p-in" data-fpv="gpu" data-show="webgl_info:manual"></select></div></div>
+        <div class="p-row"><div class="p-label"><b>WebGPU</b></div><div class="p-ctl"><div class="segmented small" data-fp="webgpu"><button type="button" data-v="auto">Авто</button><button type="button" data-v="off">Отключить</button></div></div></div>
+        <h4 class="p-head">Общие параметры</h4>
+        <div class="p-row"><div class="p-label"><b>Часовой пояс</b><small>По IP: берётся из страны прокси</small></div><div class="p-ctl"><div class="segmented small" data-fp="timezone"><button type="button" data-v="auto">По IP</button><button type="button" data-v="manual">Вручную</button></div><input class="p-in" data-fpv="timezone_value" data-show="timezone:manual" list="tz-list" placeholder="Europe/Moscow"></div></div>
+        <div class="p-row"><div class="p-label"><b>Язык</b><small>Пусто: по IP прокси</small></div><div class="p-ctl"><input class="p-in wide" name="locale" placeholder="en-US, en"></div></div>
+        <div class="p-row"><div class="p-label"><b>Геолокация</b><small>Координаты, которые получит сайт по запросу геопозиции</small></div><div class="p-ctl"><div class="segmented small" data-fp="geolocation"><button type="button" data-v="auto">По IP</button><button type="button" data-v="ask">Спрашивать</button><button type="button" data-v="block">Запретить</button><button type="button" data-v="manual">Вручную</button></div><div class="p-grid3" data-show="geolocation:manual"><input class="p-in" data-fpv="lat" placeholder="Широта"><input class="p-in" data-fpv="lon" placeholder="Долгота"><input class="p-in" data-fpv="accuracy" placeholder="Точность, м"></div></div></div>
+        <h4 class="p-head">Дополнительные параметры железа</h4>
+        <div class="p-row"><div class="p-label"><b>CPU</b><small>Сайт может измерить реальное число ядер. «Из отпечатка» и «Вручную» привязывают браузер к этому числу ядер</small></div><div class="p-ctl"><div class="segmented small" data-fp="cpu"><button type="button" data-v="auto">Реальное</button><button type="button" data-v="fingerprint">Из отпечатка</button><button type="button" data-v="manual">Вручную</button></div><input class="p-in num" type="number" min="1" max="64" data-fpv="cpu_value" data-show="cpu:manual"><span class="p-unit" data-show="cpu:manual">ядер</span></div></div>
+        <div class="p-row"><div class="p-label"><b>Экран</b><small>При смене будет сгенерирован новый отпечаток</small></div><div class="p-ctl"><div class="segmented small" data-fp="screen"><button type="button" data-v="auto">Авто</button><button type="button" data-v="manual">Вручную</button></div><input class="p-in" data-fpv="screen_value" data-show="screen:manual" list="screen-list" placeholder="1920x1080"></div></div>
+        <div class="p-row"><div class="p-label"><b>Медиаустройства</b><small>Сколько микрофонов, камер и динамиков видит сайт</small></div><div class="p-ctl"><div class="segmented small" data-fp="media"><button type="button" data-v="auto">Авто</button><button type="button" data-v="manual">Вручную</button><button type="button" data-v="off">Отключить</button></div><div class="p-grid3" data-show="media:manual"><label class="p-mini">Микрофоны<input class="p-in num" type="number" min="0" max="8" data-fpv="mics"></label><label class="p-mini">Камеры<input class="p-in num" type="number" min="0" max="8" data-fpv="cams"></label><label class="p-mini">Динамики<input class="p-in num" type="number" min="0" max="8" data-fpv="speakers"></label></div></div></div>
+        <h4 class="p-head">Дополнительно</h4>
+        <label class="toggle-row"><div><b>Защита портов</b><small>Сайты не смогут просканировать эти порты на вашем ПК (RDP, VNC, TeamViewer, AnyDesk)</small></div><span class="toggle"><input type="checkbox" data-fpb="ports_protect"><i></i></span></label>
+        <label class="field" data-show="ports_protect:true"><span>Порты для защиты</span><textarea rows="2" data-fpv="ports"></textarea></label>
+        <label class="toggle-row"><div><b>Человеческие движения курсора</b><small>Для скриптов: клики Playwright идут плавной траекторией</small></div><span class="toggle"><input type="checkbox" data-fpb="humanize"><i></i></span></label>
+        <label class="field"><span>Параметры командной строки браузера</span><input data-fpv="args" placeholder="например: --width 1280"></label>
+        <label class="field"><span>about:config <small class="faint">(одна настройка на строку: key = value)</small></span><textarea rows="3" class="code-area" data-fpv="prefs" placeholder="media.autoplay.default = 5"></textarea></label>
+        <p class="hint">Память устройства, MAC-адрес и имя устройства Firefox сайтам не сообщает, а шрифты, аудио и Client Rects Camoufox подменяет сам в рамках отпечатка, поэтому отдельных настроек для них нет.</p>
+      </div>
       <div class="tab-pane" data-pane="adv" hidden>
         <label class="toggle-row"><div><b>Подстройка под IP</b><small>Часовой пояс, геолокация и язык по IP прокси</small></div><span class="toggle"><input type="checkbox" name="geoip"><i></i></span></label>
         <label class="toggle-row"><div><b>Отключить WebRTC</b><small>Полностью. Обычно не нужно: WebRTC и так показывает IP прокси</small></div><span class="toggle"><input type="checkbox" name="block_webrtc"><i></i></span></label>
@@ -279,7 +306,6 @@
         <label class="toggle-row"><div><b>Расширения</b><small>Подключать включённые расширения со страницы «Расширения»</small></div><span class="toggle"><input type="checkbox" name="use_extensions"><i></i></span></label>
         <label class="toggle-row"><div><b>Экономия памяти</b><small>Меньше процессов и кэша: удобно, когда открыто много профилей</small></div><span class="toggle"><input type="checkbox" name="economy"><i></i></span></label>
         <label class="toggle-row"><div><b>Не загружать картинки</b><small>Экономия трафика прокси</small></div><span class="toggle"><input type="checkbox" name="block_images"><i></i></span></label>
-        <label class="field"><span>Язык браузера</span><input name="locale" placeholder="Пусто = по IP прокси. Например: en-US, en"></label>
       </div>
     </form>
     <div class="drawer-foot">

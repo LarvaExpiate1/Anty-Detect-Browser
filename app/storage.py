@@ -56,6 +56,7 @@ class Profile:
     restore_tabs: bool = True
     use_extensions: bool = True
     economy: bool = False        # fewer content processes, smaller caches
+    fp: Dict[str, Any] = field(default_factory=dict)   # fingerprint switches, see fpconfig.py
     saved_tabs: List[str] = field(default_factory=list)
     launches: int = 0
     last_launch: str = ""
@@ -92,7 +93,17 @@ class Profile:
         import_camoufox()
         from camoufox.fingerprints import generate_fingerprint
 
-        _write_json(self.fingerprint_path, generate_fingerprint(os=self.os), indent=None)
+        from .fpconfig import normalize, screen_constraint
+
+        screen = screen_constraint(normalize(self.fp))
+        try:
+            data = generate_fingerprint(os=self.os, screen=screen) if screen else generate_fingerprint(os=self.os)
+        except Exception as exc:  # noqa: BLE001
+            if not screen:
+                raise
+            raise ValueError(f"Для {self.os} нет реальных отпечатков с экраном "
+                             f"{self.fp.get('screen_value')}: выберите другой размер ({exc})") from None
+        _write_json(self.fingerprint_path, data, indent=None)
 
     def fingerprint_info(self) -> Dict[str, Any]:
         try:
@@ -297,6 +308,7 @@ class Settings:
         "last_backup": "",
         "password_hash": "",
         "update_check": True,
+        "search_engine": "DuckDuckGo",
         "skipped_version": "",
         "check_sites": ["https://browserleaks.com/ip", "https://abrahamjuliot.github.io/creepjs/",
                         "https://pixelscan.net/"],
