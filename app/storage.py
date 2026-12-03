@@ -69,6 +69,9 @@ class Profile:
     last_launch: str = ""
     last_ip: str = ""
     last_country: str = ""
+    ip_history: List[Dict[str, Any]] = field(default_factory=list)   # [{ip, cc, at}], newest first
+    traffic: int = 0             # bytes received over all launches (approximate)
+    traffic_last: int = 0        # bytes received in the last launch
     created: str = field(default_factory=_now)
 
     # ---- paths ----
@@ -301,7 +304,7 @@ class ProfileStore:
     def clone(self, profile: Profile) -> Profile:
         data = asdict(profile)
         for k in ("id", "created", "last_ip", "last_country", "saved_tabs", "launches", "last_launch",
-                  "login", "password", "totp"):
+                  "login", "password", "totp", "ip_history", "traffic", "traffic_last"):
             data.pop(k)
         data["name"] = profile.name + " (копия)"
         data["pinned"] = False
@@ -366,12 +369,12 @@ class ProxyStore:
     def _flush(self) -> None:
         _write_json(self.path, [{**it, "url": secure.protect(it["url"])} for it in self._items])
 
-    def add(self, url: str, name: str = "") -> Dict[str, Any]:
+    def add(self, url: str, name: str = "", source: str = "") -> Dict[str, Any]:
         with self._lock:
             for it in self._items:
                 if it["url"] == url:
                     return dict(it)
-            item = {"id": uuid.uuid4().hex[:10], "name": name, "url": url,
+            item = {"id": uuid.uuid4().hex[:10], "name": name, "url": url, "source": source,
                     "ip": "", "country": "", "timezone": "", "status": "", "checked": ""}
             self._items.append(item)
             self._flush()
@@ -416,6 +419,12 @@ class Settings:
         "theme": "dark",
         "sync_delay_max": 0,         # ms: random delay before each follower repeats an action
         "skipped_version": "",
+        "tg_enabled": False,
+        "tg_token": "",
+        "tg_chat": "",               # bound chat id ("/start <tg_code>" in the bot)
+        "tg_code": "",
+        "tg_notify": ["error", "proxy", "task", "scenario"],
+        "proxy_sources": [],         # [{id, name, url, type, every (minutes, 0 = by hand), fetched, count, error}]
         "check_sites": ["https://browserleaks.com/ip", "https://abrahamjuliot.github.io/creepjs/",
                         "https://pixelscan.net/"],
     }

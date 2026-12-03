@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Callable, Dict, List
 
-ACTIONS = ("start", "stop", "script", "warmup")
+ACTIONS = ("start", "stop", "script", "warmup", "scenario")
 TARGETS = ("all", "folder", "profiles")
 
 
@@ -30,6 +30,7 @@ def normalize(task: Dict[str, Any]) -> Dict[str, Any]:
         "ids": [str(i) for i in task.get("ids") or []],
         "action": task.get("action") if task.get("action") in ACTIONS else "start",
         "script": str(task.get("script") or "").strip(),
+        "scenario": str(task.get("scenario") or "").strip(),
         "last_run": str(task.get("last_run") or ""),
         "last_result": str(task.get("last_result") or ""),
     }
@@ -41,13 +42,15 @@ def normalize(task: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("Выберите хотя бы один день недели")
     if t["action"] == "script" and not t["script"]:
         raise ValueError("Выберите скрипт")
+    if t["action"] == "scenario" and not t["scenario"]:
+        raise ValueError("Выберите сценарий")
     if t["target"] == "folder" and not t["folder"]:
         raise ValueError("Выберите папку")
     if t["target"] == "profiles" and not t["ids"]:
         raise ValueError("Выберите профили")
     if not t["name"]:
         t["name"] = {"start": "Запуск", "stop": "Остановка", "script": f"Скрипт {t['script']}",
-                     "warmup": "Прогрев"}[t["action"]]
+                     "warmup": "Прогрев", "scenario": "Сценарий"}[t["action"]]
     return t
 
 

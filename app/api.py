@@ -8,6 +8,7 @@ import functools
 import inspect
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import __version__, backup, cookies, extensions, fpconfig, paths, scheduler, scripts, secure, sync, totp, warmup, windows
+from . import (__version__, backup, cookies, extensions, fpconfig, netinfo, paths, scenarios, scheduler, scripts,
+               secure, sync, telegram, totp, warmup, windows)
 from .launcher import Launcher
 from .localapi import LocalApiServer
 from .proxy import check_proxy, parse_proxy
@@ -50,6 +52,12 @@ STATE_KEYS = ("state", "status_text", "running", "last_ip", "last_country", "lau
 
 def _ok(**data: Any) -> Dict[str, Any]:
     return {"ok": True, **data}
+
+
+def uuid_hex() -> str:
+    import uuid
+
+    return uuid.uuid4().hex[:10]
 
 
 def _err(msg: str) -> Dict[str, Any]:
@@ -98,6 +106,9 @@ class Api:
         self._bulk_state: Dict[str, Any] = {"busy": False, "done": 0, "total": 0, "message": ""}
         self._sync: Dict[str, Any] = {"leader": "", "followers": []}
         self._queue: List[Tuple[str, Dict[str, Any]]] = []   # launches waiting for a free slot
+        self._rec: Dict[str, Any] = {}                          # macro recording: pid, events
+        self._fpreports: Dict[str, Dict[str, Any]] = {}         # fingerprint self-check results by profile
+        self._launcher.set_profile_status = lambda pid, st: self._apply_status([pid], st)
         try:
             ProfileStore.purge_trash(int(self._settings.get("trash_days") or 7))
         except Exception:  # noqa: BLE001
@@ -117,6 +128,9 @@ class Api:
         self._scheduler.start()
         self._localapi: Optional[LocalApiServer] = None
         self._restart_localapi()
+        self._bot = telegram.Bot(self._settings, self._tg_command)
+        self._bot.restart()
+        threading.Thread(target=self._sources_loop, daemon=True, name="proxy-sources").start()
         try:
             scripts.ensure_example()
         except OSError:
@@ -127,6 +141,9 @@ class Api:
         self._status[pid] = st
         if st.startswith(("ошибка", "прокси мёртв")) and (p := self._profiles.get(pid)):
             p.log_event("error" if st.startswith("ошибка") else "proxy", st)
+            self._bot.notify("error" if st.startswith("ошибка") else "proxy", f"⚠️ {p.name}: {st}")
+        elif ("сценари" in st and ("выполнен" in st or "ошибка" in st)) and (p := self._profiles.get(pid)):
+            self._bot.notify("scenario", ("✅ " if "выполнен" in st else "⚠️ ") + f"{p.name}: {st.split(' · ', 1)[-1]}")
 
     def _log(self, pid: str, kind: str, text: str) -> None:
         if p := self._profiles.get(pid):
@@ -157,18 +174,37 @@ class Api:
     def _on_ip(self, pid: str, ip: str, country: str) -> None:
         with self._lock:
             p = self._profiles.get(pid)
-            if p and (p.last_ip, p.last_country) != (ip, country):
-                p.last_ip, p.last_country = ip, country
-                self._profiles.save(p)
-            if p:
-                p.log_event("ip", f"IP {ip}" + (f" ({country})" if country else ""))
+            if not p:
+                return
+            self._note_ip(p, ip, country)
+            p.log_event("ip", f"IP {ip}" + (f" ({country})" if country else ""))
+            others = [q.name for q in self._profiles.all() if q.id != pid and q.last_ip == ip]
+            if others:
+                p.log_event("ip", f"Этот IP недавно был у профилей: {', '.join(others[:5])}")
+
+    def _note_ip(self, p: Profile, ip: str, country: str) -> None:
+        """Remember the exit IP: last_ip and the IP history (newest first, 30 entries)."""
+        changed = (p.last_ip, p.last_country) != (ip, country)
+        p.last_ip, p.last_country = ip, country
+        if not p.ip_history or p.ip_history[0].get("ip") != ip:
+            p.ip_history = ([{"ip": ip, "cc": country, "at": datetime.now().isoformat(timespec="minutes")}]
+                            + p.ip_history)[:30]
+            changed = True
+        if changed:
+            self._profiles.save(p)
 
     def _on_exit(self, pid: str, tabs: List[str]) -> None:
-        self._log(pid, "stop", f"Закрыт, вкладок: {len(tabs)}")
+        s = self._launcher.sessions.get(pid)
+        used = s.traffic if s else 0
+        self._log(pid, "stop", f"Закрыт, вкладок: {len(tabs)}" + (f", трафик ≈ {netinfo.fmt_bytes(used)}" if used else ""))
         with self._lock:
             p = self._profiles.get(pid)
-            if p and tabs and p.restore_tabs:
-                p.saved_tabs = tabs[:30]
+            if p and ((tabs and p.restore_tabs) or used):
+                if tabs and p.restore_tabs:
+                    p.saved_tabs = tabs[:30]
+                if used:
+                    p.traffic += used
+                    p.traffic_last = used
                 self._profiles.save(p)
 
     # ------------------------------------------------------------ app
@@ -255,8 +291,9 @@ class Api:
         running = self._launcher.is_running(p.id)
         st = self._status.get(p.id, "")
         queued = not running and any(q == p.id for q, _ in self._queue)
+        s = self._launcher.sessions.get(p.id) if running else None
         d.update(proxy_info=_proxy_info(p.proxy), running=running, tabs=len(p.saved_tabs),
-                 has_totp=bool(p.totp),
+                 has_totp=bool(p.totp), traffic_now=s.traffic if s else 0,
                  state=("queued" if queued else
                         "running" if running and st.startswith("работает") else
                         "starting" if running else
@@ -279,7 +316,7 @@ class Api:
             out[p.id] = {k: j[k] for k in STATE_KEYS}
         return {"profiles": out, "setup": self._setup.status(), "update": self._updater.status(),
                 "backup": dict(self._backup_state), "bulk": dict(self._bulk_state),
-                "sync": self._sync_state()}
+                "sync": self._sync_state(), "record": self.record_state()}
 
     def fp_defaults(self) -> Dict[str, Any]:
         return dict(fpconfig.DEFAULTS)
@@ -437,6 +474,9 @@ class Api:
         return _ok(statuses=out)
 
     def set_status(self, ids: List[str], name: str) -> Dict[str, Any]:
+        return self._apply_status(ids, name)
+
+    def _apply_status(self, ids: List[str], name: str) -> Dict[str, Any]:
         if name and name not in {s["name"] for s in self._settings.get("statuses")}:
             return _err("Нет такого статуса")
         with self._lock:
@@ -631,10 +671,11 @@ class Api:
 
     # ------------------------------------------------------------ browser
     def launch(self, ids: List[str], script: str = "", urls: Optional[List[str]] = None,
-               headless: bool = False, warm: bool = False) -> Dict[str, Any]:
+               headless: bool = False, warm: bool = False,
+               scenario: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         if not self._setup.ready:
             return _err("Браузер ещё готовится: " + self._setup.message)
-        kw = {"headless": headless, "script": script, "urls": urls, "warm": warm}
+        kw = {"headless": headless, "script": script, "urls": urls, "warm": warm, "scenario": scenario}
         n = queued = 0
         with self._lock:
             for pid in ids:
@@ -660,14 +701,15 @@ class Api:
         if not self._launcher.launch(p, addons if p.use_extensions else [],
                                      check_proxy_first=bool(self._settings.get("check_proxy_before_launch")),
                                      headless=kw.get("headless", False), script=kw.get("script", ""),
-                                     extra_urls=kw.get("urls"),
+                                     extra_urls=kw.get("urls"), scenario=kw.get("scenario"),
                                      warmup=self._warmup_opts() if kw.get("warm") else None):
             return False
         self._status[pid] = "запуск…"
         p.launches += 1
         p.last_launch = datetime.now().isoformat(timespec="seconds")
         self._profiles.save(p)
-        what = ", прогрев" if kw.get("warm") else f", скрипт {kw['script']}" if kw.get("script") else ""
+        what = (", прогрев" if kw.get("warm") else f", скрипт {kw['script']}" if kw.get("script") else
+                f", сценарий {kw['scenario']['name']}" if kw.get("scenario") else "")
         p.log_event("launch", "Запуск" + (" без окна" if kw.get("headless") else "") + what)
         return True
 
@@ -714,6 +756,7 @@ class Api:
                 self._localapi.stop()
             except Exception:  # noqa: BLE001
                 pass
+        self._bot.stop()
         self._launcher.stop_all()
         for s in list(self._launcher.sessions.values()):
             s.join(timeout=6)
@@ -783,6 +826,87 @@ class Api:
             return _ok(count=n) if n else _err("Нет открытых окон профилей")
         except Exception as exc:  # noqa: BLE001
             return _err(str(exc))
+
+    # ------------------------------------------------------------ scenarios (no-code automation)
+    def list_scenarios(self) -> List[Dict[str, Any]]:
+        return scenarios.list_all()
+
+    def scenario_types(self) -> Dict[str, List[str]]:
+        return scenarios.STEP_TYPES
+
+    def save_scenario(self, scn: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return _ok(scenario=scenarios.save(scn or {}))
+        except ValueError as exc:
+            return _err(str(exc))
+
+    def delete_scenario(self, sid: str) -> Dict[str, Any]:
+        scenarios.delete(sid)
+        return _ok()
+
+    def duplicate_scenario(self, sid: str) -> Dict[str, Any]:
+        s = scenarios.get(sid)
+        if not s:
+            return _err("Сценарий не найден")
+        return self.save_scenario({**s, "id": None, "name": s["name"] + " (копия)"})
+
+    def run_scenario(self, ids: List[str], sid: str) -> Dict[str, Any]:
+        """Running profiles run it now; stopped ones are launched and run it after start."""
+        scn = scenarios.get(sid)
+        if not scn:
+            return _err("Сценарий не найден")
+        to_launch = []
+        for pid in ids:
+            self._log(pid, "script", f"Сценарий {scn['name']}")
+            if self._launcher.is_running(pid):
+                self._command_async(pid, "scenario", scenario=scn)
+            else:
+                to_launch.append(pid)
+        if to_launch:
+            res = self.launch(to_launch, scenario=scn)
+            if not res.get("ok"):
+                return res
+        return _ok(count=len(ids))
+
+    def record_start(self, pid: str) -> Dict[str, Any]:
+        s = self._launcher.session(pid)
+        if not s or not s.ready.is_set():
+            return _err("Запустите профиль, в котором будете записывать")
+        if self._sync["leader"] or s.sync_follower is not None:
+            return _err("Сначала остановите синхронизацию")
+        if self._rec:
+            return _err("Запись уже идёт")
+        start_url = ""
+        try:
+            tabs = s.command("tabs", timeout=10)
+            start_url = next((t["url"] for t in reversed(tabs) if t["url"].startswith("http")), "")
+        except Exception:  # noqa: BLE001
+            pass
+        events: List[Dict[str, Any]] = []
+        s.sync_leader = sync.Leader(lambda ev: events.append({**ev, "ts": time.monotonic()}))
+        self._rec = {"pid": pid, "events": events, "start_url": start_url}
+        return _ok()
+
+    def record_stop(self) -> Dict[str, Any]:
+        rec, self._rec = self._rec, {}
+        if not rec:
+            return _err("Запись не идёт")
+        if s := self._launcher.sessions.get(rec["pid"]):
+            s.sync_leader = None
+        steps = scenarios.events_to_steps(rec["events"])
+        if rec["start_url"]:
+            steps.insert(0, {"type": "goto", "url": rec["start_url"]})
+        p = self._profiles.get(rec["pid"])
+        return _ok(steps=steps, profile=p.name if p else "")
+
+    def record_state(self) -> Dict[str, Any]:
+        if not self._rec:
+            return {"active": False}
+        if not self._launcher.is_running(self._rec["pid"]):
+            self._rec = {}
+            return {"active": False}
+        p = self._profiles.get(self._rec["pid"])
+        return {"active": True, "profile": p.name if p else "", "events": len(self._rec["events"])}
 
     # ------------------------------------------------------------ synchronizer
     def _sync_state(self) -> Dict[str, Any]:
@@ -894,6 +1018,14 @@ class Api:
             start = int(data.get("start") or len(self._profiles.all()) + 1)
         except (TypeError, ValueError):
             start = len(self._profiles.all()) + 1
+        rows = [{"name": f"{prefix} {start + i}", **({"proxy": proxies[i % len(proxies)]} if proxies else {})}
+                for i in range(count)]
+        self._bulk_make(base, rows, os_choice, bool(data.get("os")))
+        return _ok()
+
+    def _bulk_make(self, base: Dict[str, Any], rows: List[Dict[str, Any]], os_choice: str, os_given: bool) -> None:
+        """Create one profile per row (row values override the template) in a background thread."""
+        count = len(rows)
         self._bulk_state.update(busy=True, done=0, total=count, message=f"Создаю профили: 0/{count}")
 
         def work():
@@ -901,13 +1033,12 @@ class Api:
 
             made = 0
             try:
-                for i in range(count):
+                for i, row in enumerate(rows):
                     d = copy.deepcopy(base)
-                    d["name"] = f"{prefix} {start + i}"
+                    cookie_text = row.pop("cookies", "")
+                    d.update(row)
                     d["os"] = random.choice(OS_CHOICES) if os_choice == "mix" else (
-                        os_choice if data.get("os") else d.get("os", "windows"))
-                    if proxies:
-                        d["proxy"] = proxies[i % len(proxies)]
+                        os_choice if os_given else d.get("os", "windows"))
                     fp = fpconfig.normalize(d.get("fp"))
                     if fp["webgl_info"] == "manual":
                         try:
@@ -918,6 +1049,11 @@ class Api:
                     p = self._profiles.create(Profile(**d))
                     if p.proxy:
                         self._proxies.add(p.proxy)
+                    if cookie_text:
+                        try:
+                            cookies.queue_import(p.cookies_import_path, cookies.parse_cookies(cookie_text))
+                        except Exception as exc:  # noqa: BLE001  the profile is still useful without cookies
+                            p.log_event("error", f"cookies не разобраны: {exc}")
                     made += 1
                     self._bulk_state.update(done=made, message=f"Создаю профили: {made}/{count}")
                 self._bulk_state["message"] = f"Создано профилей: {made}"
@@ -928,7 +1064,73 @@ class Api:
                 self._bulk_state["busy"] = False
 
         threading.Thread(target=work, daemon=True, name="bulk-create").start()
-        return _ok()
+
+    # ------------------------------------------------------------ accounts import
+    _ACCOUNT_FIELDS = ("login", "password", "totp", "proxy", "cookies", "name", "notes", "skip")
+
+    def parse_accounts(self, text: str, template: str, sep: str = ":") -> Dict[str, Any]:
+        """Lines like "login:password:totp:proxy" -> rows. The last field takes the rest of the line,
+        so a proxy "host:port:user:pass" or a JSON cookie array can come last with ":" as separator."""
+        fields = [f.strip().lower() for f in re.split(r"[;:|,\s]+", template or "") if f.strip()]
+        bad = [f for f in fields if f not in self._ACCOUNT_FIELDS]
+        if not fields or bad:
+            return _err("Шаблон: поля " + ", ".join(self._ACCOUNT_FIELDS[:-1]) + " и skip, например login:password:proxy")
+        sep = {"tab": "\t", "space": " "}.get(sep, sep) or ":"
+        rows, errors = [], []
+        for n, line in enumerate((text or "").splitlines(), 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split(sep, len(fields) - 1)
+            row: Dict[str, Any] = {}
+            for f, v in zip(fields, parts):
+                if f != "skip" and v.strip():
+                    row[f] = v.strip()
+            try:
+                if row.get("proxy"):
+                    row["proxy"] = parse_proxy(row["proxy"]).url()
+                if row.get("totp") and not totp.valid(row["totp"]):
+                    raise ValueError("ключ 2FA не base32")
+                if row.get("cookies"):
+                    raw = row["cookies"]
+                    if not raw.lstrip().startswith(("[", "{")):
+                        raw = base64.b64decode(raw).decode("utf-8")  # base64 cookies, as some shops sell them
+                    cookies.parse_cookies(raw)
+                    row["cookies"] = raw
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"строка {n}: {exc}")
+                continue
+            rows.append(row)
+        return _ok(rows=rows, errors=errors[:20], bad=len(errors))
+
+    def import_accounts(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        if self._bulk_state["busy"]:
+            return _err("Профили уже создаются")
+        res = self.parse_accounts(data.get("text", ""), data.get("template", ""), data.get("sep", ":"))
+        if not res["ok"]:
+            return res
+        if not res["rows"]:
+            return _err("Нет ни одной подходящей строки" + (f": {res['errors'][0]}" if res["errors"] else ""))
+        if len(res["rows"]) > 1000:
+            return _err("Не больше 1000 аккаунтов за раз")
+        base: Dict[str, Any] = {}
+        if tpl := self._profiles.get(data.get("template_id") or ""):
+            base = {k: copy.deepcopy(getattr(tpl, k)) for k in
+                    ("os", "fp", "geoip", "block_webrtc", "block_images", "restore_tabs", "use_extensions",
+                     "economy", "locale", "start_url", "tags", "color", "folder")}
+        try:
+            base.update(self._clean({k: data[k] for k in ("folder", "tags", "status", "start_url") if data.get(k)}))
+        except Exception as exc:  # noqa: BLE001
+            return _err(str(exc))
+        prefix = str(data.get("prefix") or "Аккаунт").strip()
+        rows = []
+        for i, row in enumerate(res["rows"], 1):
+            row = dict(row)
+            row["name"] = (row.get("name") or row.get("login") or f"{prefix} {i}")[:80]
+            rows.append(row)
+        os_choice = data.get("os") or ""
+        self._bulk_make(base, rows, os_choice or "windows", bool(os_choice))
+        return _ok(count=len(rows), bad=res["bad"])
 
     # ------------------------------------------------------------ schedule
     def list_tasks(self) -> List[Dict[str, Any]]:
@@ -984,7 +1186,8 @@ class Api:
                 return f"остановлено: {len(ids)}"
             res = {"start": lambda: self.launch(ids),
                    "script": lambda: self.run_script(ids, t["script"]),
-                   "warmup": lambda: self.warmup_profiles(ids)}[t["action"]]()
+                   "warmup": lambda: self.warmup_profiles(ids),
+                   "scenario": lambda: self.run_scenario(ids, t.get("scenario", ""))}[t["action"]]()
             return f"профилей: {len(ids)}" if res.get("ok") else f"ошибка: {res.get('error')}"
         finally:
             self._trusted.ok = prev
@@ -995,6 +1198,7 @@ class Api:
             for x in tasks:
                 if x.get("id") == task_id:
                     x["last_run"], x["last_result"] = stamp, result[:200]
+                    self._bot.notify("task", f"🕒 Задача «{x.get('name', '')}»: {result}")
             self._settings.set("schedule", tasks)
 
     def open_check_sites(self, pid: str) -> Dict[str, Any]:
@@ -1027,11 +1231,14 @@ class Api:
         if not p:
             return
         try:
-            ip, cc, tz = check_proxy(parse_proxy(p.proxy) if p.proxy else None)
-            p.last_ip, p.last_country = ip, cc
-            self._profiles.save(p)
+            q = netinfo.check_full(parse_proxy(p.proxy) if p.proxy else None)
+            with self._lock:
+                self._note_ip(p, q["ip"], q["country"])
             if not self._launcher.is_running(pid):
-                self._status[pid] = f"прокси OK · {ip} {cc} {tz}".strip()
+                kind = {"mobile": "мобильный", "residential": "резидентный", "datacenter": "серверный"}.get(q.get("kind", ""), "")
+                extra = " · ".join(x for x in (f"{q['ms']} мс", kind, q.get("isp", ""),
+                                               "в базах прокси" if q.get("flagged") else "") if x)
+                self._status[pid] = f"прокси OK · {q['ip']} {q['country']} {q['timezone']} · {extra}".strip()
         except Exception as exc:  # noqa: BLE001
             if not self._launcher.is_running(pid):
                 self._status[pid] = f"ошибка прокси: {exc}"[:160]
@@ -1102,14 +1309,295 @@ class Api:
     def _check_saved(self, it: Dict[str, Any]) -> None:
         now = datetime.now().strftime("%H:%M")
         try:
-            ip, cc, tz = check_proxy(parse_proxy(it["url"]))
-            self._proxies.update(it["id"], ip=ip, country=cc, timezone=tz, status="ok", checked=now, error="")
+            q = netinfo.check_full(parse_proxy(it["url"]))
+            hist = ([q["ip"]] + [x for x in it.get("ips") or [] if x != q["ip"]])[:10]
+            self._proxies.update(it["id"], ip=q["ip"], country=q["country"], timezone=q["timezone"], status="ok",
+                                 checked=now, error="", ms=q["ms"], isp=q.get("isp", ""), kind=q.get("kind", ""),
+                                 flagged=q.get("flagged", False), ips=hist, ok_count=int(it.get("ok_count") or 0) + 1)
         except Exception as exc:  # noqa: BLE001
-            self._proxies.update(it["id"], status="error", error=str(exc)[:160], checked=now)
+            self._proxies.update(it["id"], status="error", error=str(exc)[:160], checked=now,
+                                 fail_count=int(it.get("fail_count") or 0) + 1)
 
     def delete_proxies(self, ids: List[str]) -> Dict[str, Any]:
         self._proxies.delete(ids)
         return _ok()
+
+    # ------------------------------------------------------------ proxy sources (provider list URLs)
+    def list_proxy_sources(self) -> List[Dict[str, Any]]:
+        counts: Dict[str, int] = {}
+        for it in self._proxies.all():
+            if it.get("source"):
+                counts[it["source"]] = counts.get(it["source"], 0) + 1
+        return [{**s, "count": counts.get(s["id"], 0)} for s in self._settings.get("proxy_sources") or []]
+
+    def save_proxy_source(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        url = str(data.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            return _err("Ссылка должна начинаться с http:// или https://")
+        try:
+            every = max(0, min(10080, int(data.get("every") or 0)))
+        except (TypeError, ValueError):
+            every = 0
+        kind = data.get("type") if data.get("type") in ("http", "socks5", "socks4") else "http"
+        with self._lock:
+            items = list(self._settings.get("proxy_sources") or [])
+            sid = str(data.get("id") or "")
+            cur = next((s for s in items if s["id"] == sid), None)
+            if cur is None:
+                cur = {"id": uuid_hex(), "fetched": "", "error": ""}
+                items.append(cur)
+            cur.update(name=str(data.get("name") or "").strip()[:60] or url.split("/")[2], url=url, type=kind, every=every)
+            self._settings.set("proxy_sources", items)
+        return self.fetch_proxy_source(cur["id"])
+
+    def delete_proxy_source(self, sid: str, remove_proxies: bool = False) -> Dict[str, Any]:
+        with self._lock:
+            self._settings.set("proxy_sources", [s for s in self._settings.get("proxy_sources") or [] if s["id"] != sid])
+            if remove_proxies:
+                used = {p.proxy for p in self._profiles.all()}
+                self._proxies.delete([it["id"] for it in self._proxies.all()
+                                      if it.get("source") == sid and it["url"] not in used])
+        return _ok()
+
+    def fetch_proxy_source(self, sid: str) -> Dict[str, Any]:
+        src = next((s for s in self._settings.get("proxy_sources") or [] if s["id"] == sid), None)
+        if not src:
+            return _err("Источник не найден")
+        import requests
+
+        now = datetime.now().isoformat(timespec="minutes")
+        try:
+            r = requests.get(src["url"], timeout=25)
+            r.raise_for_status()
+            text = r.text
+            if text.lstrip().startswith(("[", "{")):  # JSON list of strings or {"proxies": [...]}
+                d = json.loads(text)
+                d = (d.get("proxies") or d.get("data") or []) if isinstance(d, dict) else d
+                text = "\n".join(x if isinstance(x, str) else str(x.get("proxy") or x.get("url") or "") for x in d)
+            urls, bad = [], 0
+            for line in re.split(r"[\r\n,]+", text):
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                try:
+                    urls.append(parse_proxy(line, src["type"]).url())
+                except ValueError:
+                    bad += 1
+            if not urls:
+                raise ValueError("в ответе нет ни одного прокси" + (f" (не разобрано строк: {bad})" if bad else ""))
+            urls = urls[:5000]
+            with self._lock:
+                used = {p.proxy for p in self._profiles.all()}
+                fresh = set(urls)
+                self._proxies.delete([it["id"] for it in self._proxies.all()
+                                      if it.get("source") == sid and it["url"] not in fresh and it["url"] not in used])
+                for u in urls:
+                    self._proxies.add(u, source=sid)
+            self._update_source(sid, fetched=now, error="")
+            return _ok(count=len(urls), bad=bad)
+        except Exception as exc:  # noqa: BLE001
+            self._update_source(sid, fetched=now, error=str(exc)[:160])
+            return _err(f"Источник «{src['name']}»: {exc}"[:200])
+
+    def _update_source(self, sid: str, **values: Any) -> None:
+        with self._lock:
+            items = list(self._settings.get("proxy_sources") or [])
+            for s in items:
+                if s["id"] == sid:
+                    s.update(values)
+            self._settings.set("proxy_sources", items)
+
+    def _sources_loop(self) -> None:
+        while True:
+            time.sleep(60)
+            for s in self._settings.get("proxy_sources") or []:
+                if not s.get("every"):
+                    continue
+                try:
+                    last = datetime.fromisoformat(s["fetched"]) if s.get("fetched") else None
+                except ValueError:
+                    last = None
+                if last is None or (datetime.now() - last).total_seconds() >= s["every"] * 60:
+                    try:
+                        self.fetch_proxy_source(s["id"])
+                    except Exception:  # noqa: BLE001
+                        traceback.print_exc()
+
+    # ------------------------------------------------------------ fingerprint self-check
+    def fp_check(self, pid: str) -> Dict[str, Any]:
+        p = self._profiles.get(pid)
+        if not p:
+            return _err("Профиль не найден")
+        if (self._fpreports.get(pid) or {}).get("busy"):
+            return _ok()
+        self._fpreports[pid] = {"busy": True, "message": "запускаю профиль…" if not self._launcher.is_running(pid)
+                                else "проверяю…"}
+        was_running = self._launcher.is_running(pid)
+        if not was_running:
+            res = self.launch([pid])
+            if not res.get("ok"):
+                self._fpreports[pid] = {"busy": False, "error": res.get("error", "не удалось запустить")}
+                return res
+        self._pool.submit(self._fp_work, pid)
+        return _ok()
+
+    def _fp_work(self, pid: str) -> None:
+        rep: Dict[str, Any] = {"busy": False}
+        try:
+            deadline = time.time() + 180
+            s = None
+            while time.time() < deadline:
+                s = self._launcher.sessions.get(pid)
+                if s and s.ready.wait(1):
+                    break
+                if pid not in self._launcher.sessions and not any(q == pid for q, _ in self._queue):
+                    break
+            s = self._launcher.session(pid)
+            if not s or not s.ready.is_set():
+                raise RuntimeError(self._status.get(pid) or "профиль не запустился")
+            self._fpreports[pid] = {"busy": True, "message": "проверяю: IP, WebRTC, часовой пояс, отпечаток…"}
+            fp = s.command("fpcheck", timeout=90)
+            p = self._profiles.get(pid)
+            ip = fp.get("ip") or ""
+            g = netinfo.geo(ip) if ip else {"country": "", "timezone": ""}
+            rows = netinfo.build_report(fp, p.os if p else "windows", p.last_ip if p and p.proxy else "",
+                                        g["country"], g["timezone"],
+                                        bool(p and (p.block_webrtc or fpconfig.normalize(p.fp).get("webrtc") == "off")))
+            q = netinfo.ip_quality(ip) if ip else {}
+            if q:
+                kind = {"mobile": "мобильный", "residential": "резидентный", "datacenter": "серверный (хостинг)"}[q["kind"]]
+                rows.insert(1, {"name": "Тип IP", "value": f"{kind} · {q.get('isp', '')}", "note":
+                                "IP в базах прокси/VPN" if q.get("flagged") else
+                                ("сайты часто строже к серверным IP" if q["kind"] == "datacenter" else ""),
+                                "level": "warn" if q.get("flagged") or q["kind"] == "datacenter" else "ok"})
+            sc = netinfo.score(rows)
+            rep.update(rows=rows, score=sc, at=datetime.now().strftime("%d.%m %H:%M"), ua=fp.get("ua", ""))
+            if p:
+                bad = [r["name"] for r in rows if r["level"] == "fail"]
+                p.log_event("check", f"Проверка отпечатка: {sc}/100" + (f", проблемы: {', '.join(bad)}" if bad else ""))
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            rep["error"] = str(exc)[:200]
+        self._fpreports[pid] = rep
+
+    def fp_report(self, pid: str) -> Dict[str, Any]:
+        return dict(self._fpreports.get(pid) or {})
+
+    def profile_extra(self, pid: str) -> Dict[str, Any]:
+        """IP history and traffic for the profile drawer."""
+        p = self._profiles.get(pid)
+        if not p:
+            return _err("Профиль не найден")
+        s = self._launcher.session(pid)
+        return _ok(ip_history=p.ip_history, traffic=netinfo.fmt_bytes(p.traffic),
+                   traffic_last=netinfo.fmt_bytes(p.traffic_last),
+                   traffic_now=netinfo.fmt_bytes(s.traffic) if s else "")
+
+    # ------------------------------------------------------------ telegram
+    def tg_status(self) -> Dict[str, Any]:
+        st = self._bot.status()
+        tok = self._settings.get("tg_token") or ""
+        return {**st, "enabled": bool(self._settings.get("tg_enabled")), "token_set": bool(tok),
+                "token_hint": (tok[:6] + "…" + tok[-4:]) if len(tok) > 12 else "",
+                "code": self._settings.get("tg_code") or "", "notify": self._settings.get("tg_notify") or []}
+
+    def tg_save(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        upd: Dict[str, Any] = {}
+        if "token" in data and str(data["token"]).strip():
+            tok = str(data["token"]).strip()
+            if not re.fullmatch(r"\d{5,}:[\w-]{30,}", tok):
+                return _err("Это не похоже на токен бота: его выдаёт @BotFather, вид 123456:ABC…")
+            if tok != self._settings.get("tg_token"):
+                upd.update(tg_token=tok, tg_chat="")
+        if "enabled" in data:
+            upd["tg_enabled"] = bool(data["enabled"])
+        if "notify" in data:
+            upd["tg_notify"] = [k for k in data["notify"] if k in ("error", "proxy", "task", "scenario")]
+        if upd.get("tg_enabled") and not (upd.get("tg_token") or self._settings.get("tg_token")):
+            return _err("Сначала вставьте токен бота")
+        if not self._settings.get("tg_chat") and not self._settings.get("tg_code"):
+            upd["tg_code"] = uuid_hex()[:6].upper()
+        self._settings.update(**upd)
+        self._bot.restart()
+        return _ok(telegram=self.tg_status())
+
+    def tg_unbind(self) -> Dict[str, Any]:
+        self._settings.update(tg_chat="", tg_code=uuid_hex()[:6].upper())
+        return _ok(telegram=self.tg_status())
+
+    def tg_test(self) -> Dict[str, Any]:
+        if not self._settings.get("tg_chat"):
+            return _err("Чат ещё не привязан: отправьте боту /start с кодом")
+        ok = self._bot.send("✅ Anty Detect: проверка связи")
+        return _ok() if ok else _err(self._bot.error or "Не отправилось")
+
+    def _tg_command(self, cmd: str, arg: str) -> Any:
+        """Runs in the bot thread, also while the app is locked with a password."""
+        prev = getattr(self._trusted, "ok", False)
+        self._trusted.ok = True
+        try:
+            return self._tg_do(cmd, arg)
+        finally:
+            self._trusted.ok = prev
+
+    def _tg_do(self, cmd: str, arg: str) -> Any:
+        allp = self._profiles.all()
+        num = {p.id: i + 1 for i, p in enumerate(allp)}
+
+        def line(p: Profile) -> str:
+            st = self._status.get(p.id, "")
+            ip = f" · {p.last_ip} {p.last_country}".rstrip() if p.last_ip else ""
+            return f"{num[p.id]}. {p.name}{ip}" + (f"\n   {st}" if st and self._launcher.is_running(p.id) else "")
+
+        def one() -> Profile:
+            found = telegram.pick(allp, arg)
+            if not found:
+                raise ValueError(f"Профиль «{arg}» не найден" if arg else "Укажите имя или номер профиля")
+            if len(found) > 1:
+                raise ValueError("Подходит несколько:\n" + "\n".join(line(p) for p in found[:15]))
+            return found[0]
+
+        if cmd == "list":
+            run = [p for p in allp if self._launcher.is_running(p.id)]
+            head = f"Запущено {len(run)} из {len(allp)}"
+            q = len(self._queue)
+            return head + (f", в очереди {q}" if q else "") + ("\n\n" + "\n".join(line(p) for p in run) if run else "")
+        if cmd == "find":
+            found = telegram.pick(allp, arg) if arg else allp
+            return "\n".join(line(p) for p in found[:40]) or "Ничего не найдено"
+        if cmd == "run":
+            p = one()
+            res = self.launch([p.id])
+            return f"▶️ {p.name}: " + ("в очереди" if res.get("queued") else "запускаю") if res.get("ok") else res.get("error")
+        if cmd == "stop":
+            p = one()
+            self.stop([p.id])
+            return f"⏹ {p.name}: останавливаю"
+        if cmd == "stopall":
+            n = len(self._launcher.running_ids())
+            self.stop_all()
+            return f"⏹ Останавливаю все: {n}"
+        if cmd == "shot":
+            p = one()
+            s = self._launcher.session(p.id)
+            if not s or not s.ready.is_set():
+                return f"{p.name} не запущен"
+            data, url = s.command("shot", timeout=40)
+            return data, f"{p.name} · {url}"
+        if cmd == "ip":
+            p = one()
+            self._check_profile(p.id)
+            return f"{p.name}: {self._status.get(p.id, '')}"
+        if cmd == "scn":
+            sname, _, parg = arg.partition("|")
+            scn = next((s for s in scenarios.list_all() if s["name"].lower() == sname.strip().lower()), None)
+            if not scn:
+                return "Сценарий не найден. Есть: " + ", ".join(s["name"] for s in scenarios.list_all())
+            arg = parg.strip()
+            p = one()
+            res = self.run_scenario([p.id], scn["id"])
+            return f"▶️ {p.name}: сценарий «{scn['name']}»" if res.get("ok") else res.get("error")
+        return "Неизвестная команда. /help"
 
     # ------------------------------------------------------------ extensions
     def list_extensions(self) -> List[Dict[str, Any]]:
@@ -1187,7 +1675,7 @@ class Api:
                 "backups": backup.list_backups(), "data_dir": str(paths.DATA_DIR),
                 "scripts_dir": str(paths.SCRIPTS_DIR), "update": self._updater.status(),
                 "search_engines": list(SEARCH_ENGINES), "statuses": self._settings.get("statuses"),
-                "trash": ProfileStore.list_trash()}
+                "trash": ProfileStore.list_trash(), "telegram": self.tg_status()}
 
     def set_settings(self, data: Dict[str, Any]) -> Dict[str, Any]:
         clean: Dict[str, Any] = {}

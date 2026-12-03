@@ -32,6 +32,14 @@ const ICONS = {
   code: '<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>',
   file: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5z"/><path d="M14 2v6h6"/><path d="M16 13H8M16 17H8M10 9H8"/>',
   scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/>',
+  workflow: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M10 6.5h4a3 3 0 0 1 3 3V14"/>',
+  record: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="currentColor"/>',
+  pointer: '<path d="m4 4 7 17 2.5-7.5L21 11z"/>',
+  up: '<path d="m18 15-6-6-6 6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  chevrons: '<path d="m7 13 5 5 5-5"/><path d="m7 6 5 5 5-5"/>',
+  help: '<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+  corner: '<path d="M9 10 4 15l5 5"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/>',
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   tag: '<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8z"/><circle cx="7" cy="7" r="1.5"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
@@ -42,6 +50,7 @@ const ICONS = {
   layers: '<path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/>',
   flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
   clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
   terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
   linux: '<path d="M12 2c-2.2 0-3.6 1.8-3.6 4.4 0 1.5.3 2.3-.6 3.7C6.6 12 5 14 5 16.5c0 .9.2 1.6.5 2.2-.6.3-1.5.6-1.5 1.4 0 1.2 2.4 1.4 3.6 1.9 1 .4 2 0 2.6-.6h3.6c.6.6 1.6 1 2.6.6 1.2-.5 3.6-.7 3.6-1.9 0-.8-.9-1.1-1.5-1.4.3-.6.5-1.3.5-2.2 0-2.5-1.6-4.5-2.8-6.4-.9-1.4-.6-2.2-.6-3.7C15.6 3.8 14.2 2 12 2z" fill="currentColor" stroke="none"/>',
 };
@@ -102,6 +111,7 @@ const S = {
   page: "profiles",
   profiles: [],
   proxies: [],
+  sources: [],
   selected: new Set(),
   selectedPx: new Set(),
   filter: "all",
@@ -133,6 +143,8 @@ function showPage(page) {
   $("#page-proxies").hidden = page !== "proxies";
   $("#page-extensions").hidden = page !== "extensions";
   $("#page-settings").hidden = page !== "settings";
+  $("#page-scenarios").hidden = page !== "scenarios";
+  if (page === "scenarios") loadScenarios();
   closeMenu();
   if (page === "proxies") loadProxies();
   if (page === "extensions") loadExtensions();
@@ -276,6 +288,7 @@ async function pollState() {
       else if (bk.done && bk.done % 5 === 0) loadProfiles();
     }
     renderSync(res.sync || {});
+    renderRecord(res.record || {});
     if (S.page === "settings") { $("#backup-state").textContent = res.backup?.busy ? res.backup.message : ""; $("#backup-now").disabled = !!res.backup?.busy; }
     const st = res.profiles;
     let changed = Object.keys(st).length !== S.profiles.length;
@@ -318,9 +331,11 @@ function openMenu(btn, id) {
     <button data-m="clone">${icon("copy")}Клонировать</button>
     <button data-m="check">${icon("activity")}Проверить прокси</button>
     <button data-m="checkfp">${icon("scan")}Проверить отпечаток</button>
-    <button data-m="script">${icon("terminal")}Запустить скрипт…</button>
+    <button data-m="script">${icon("workflow")}Сценарий или скрипт…</button>
+    ${p.running ? `<button data-m="record">${icon("record")}Записать сценарий</button>` : ""}
     <button data-m="warmup">${icon("flame")}Прогреть cookies</button>
     <button data-m="folder_move">${icon("folder")}В папку…</button>
+    <button data-m="status">${icon("tag")}Статус…</button>
     <button data-m="journal">${icon("file")}Журнал</button>
     ${p.login ? `<button data-m="copylogin">${icon("copy")}Копировать логин</button>` : ""}
     ${p.password ? `<button data-m="copypass">${icon("key")}Копировать пароль</button>` : ""}
@@ -347,6 +362,7 @@ async function menuAction(action, ids) {
   switch (action) {
     case "edit": openDrawer(ids[0]); break;
     case "journal": openDrawer(ids[0], "journal"); break;
+    case "record": { const r = await call("record_start", ids[0]); if (!r.ok) toast(r.error, "err"); else toast("Запись началась: действуйте в окне профиля", "info"); break; }
     case "copylogin": if (await copyText(one.login)) toast("Логин скопирован"); break;
     case "copypass": if (await copyText(one.password)) toast("Пароль скопирован"); break;
     case "totp": copyTotp(ids[0]); break;
@@ -360,11 +376,7 @@ async function menuAction(action, ids) {
     case "stop": await call("stop", ids); break;
     case "clone": await call("clone_profiles", ids); toast(ids.length > 1 ? "Профили клонированы" : "Профиль клонирован"); await loadProfiles(); break;
     case "check": await call("check_profiles", ids); break;
-    case "checkfp": {
-      const r = await call("open_check_sites", ids[0]);
-      if (!r.ok) toast(r.error, "err"); else toast(r.launched ? "Запускаю профиль с сайтами проверки" : "Открываю сайты проверки", "info");
-      break;
-    }
+    case "checkfp": openFpReport(ids[0]); break;
     case "script": openScripts(ids); break;
     case "warmup": {
       const r = await call("warmup_profiles", ids);
@@ -425,7 +437,7 @@ function renderBulk() {
        <button class="btn btn-sm btn-ghost" data-bulk="stop">${icon("stop")}Остановить</button>
        <button class="btn btn-sm btn-ghost" data-bulk="check">${icon("activity")}Прокси</button>
        <button class="btn btn-sm btn-ghost" data-bulk="cookies">${icon("cookie")}Cookies</button>
-       <button class="btn btn-sm btn-ghost" data-bulk="script">${icon("terminal")}Скрипт</button>
+       <button class="btn btn-sm btn-ghost" data-bulk="script">${icon("workflow")}Сценарий</button>
        <button class="btn btn-sm btn-ghost" data-bulk="warmup">${icon("flame")}Прогрев</button>
        <button class="btn btn-sm btn-ghost" data-bulk="bedit">${icon("edit")}Изменить</button>
        <button class="btn btn-sm btn-ghost" data-bulk="status">${icon("tag")}Статус</button>
@@ -525,6 +537,7 @@ async function openDrawer(id = null, tab = "main") {
   fillStatusSelect($("#f-status"), p.status || "");
   $("#tab-journal").hidden = !id;
   if (id) loadJournal(id);
+  loadExtra(id);
   startTotp();
   $("#tabs-info").textContent = p.tabs ? `(сейчас сохранено: ${p.tabs})` : "";
   setColor(p.color || "");
@@ -600,13 +613,15 @@ function confirmBox(title, text, okText = "Удалить") {
 }
 
 /* ---------------------------------------------------------------- proxies page */
+const IP_KIND = { mobile: "мобильный", residential: "резидентный", datacenter: "серверный" };
 async function loadProxies() {
-  S.proxies = await call("list_proxies");
+  [S.proxies, S.sources] = await Promise.all([call("list_proxies"), call("list_proxy_sources")]);
   for (const id of [...S.selectedPx]) if (!S.proxies.some((x) => x.id === id)) S.selectedPx.delete(id);
   $("#cnt-proxies").textContent = S.proxies.length;
   $("#proxies-empty").hidden = S.proxies.length > 0;
   $("#proxies-body").closest("table").hidden = S.proxies.length === 0;
-  const st = (x) => x.status === "ok" ? `<span class="status ok"><span class="dot"></span>Работает</span>`
+  const rate = (x) => (x.ok_count || x.fail_count) ? ` title="Успешных проверок: ${x.ok_count || 0}, неудачных: ${x.fail_count || 0}"` : "";
+  const st = (x) => x.status === "ok" ? `<span class="status ok"${rate(x)}><span class="dot"></span>Работает${x.ms ? ` · ${x.ms} мс` : ""}</span>`
     : x.status === "error" ? `<span class="status error" title="${esc(x.error)}"><span class="dot"></span>Не отвечает</span>`
     : x.status === "checking" ? `<span class="status checking"><span class="dot"></span>Проверка…</span>`
     : `<span class="status idle"><span class="dot"></span>Не проверен</span>`;
@@ -615,9 +630,11 @@ async function loadProxies() {
       <td><label class="check"><input type="checkbox" data-pcheck ${S.selectedPx.has(x.id) ? "checked" : ""}><span></span></label></td>
       <td><div class="proxy-line"><span class="scheme ${esc(x.scheme)}">${esc(x.scheme)}</span>${esc(x.host)}:${x.port}${x.auth ? icon("key").replace('class="ico"', 'class="ico key"') : ""}</div></td>
       <td>${st(x)}</td>
-      <td>${x.ip ? `<div class="proxy-sub" style="color:var(--text)">${x.country ? `<span class="cc">${esc(x.country)}</span>` : ""}${esc(x.ip)}</div>` : '<span class="faint">—</span>'}</td>
-      <td class="muted">${esc(x.timezone) || '<span class="faint">—</span>'}</td>
-      <td class="muted">${x.profiles}</td>
+      <td>${x.ip ? `<div class="proxy-sub" style="color:var(--text)">${x.country ? `<span class="cc">${esc(x.country)}</span>` : ""}${esc(x.ip)}</div>
+        <small class="faint">${esc(x.timezone || "")}${(x.ips || []).length > 1 ? ` · сменился ${x.ips.length - 1}×` : ""}</small>` : '<span class="faint">—</span>'}</td>
+      <td>${x.kind ? `<span class="iptype ${x.kind}">${IP_KIND[x.kind]}</span>${x.flagged ? `<span class="iptype flagged" title="IP найден в базах прокси и VPN">в базах</span>` : ""}
+        <div class="small muted ellipsis" title="${esc(x.isp || "")}">${esc(x.isp || "")}</div>` : '<span class="faint">—</span>'}</td>
+      <td class="muted">${x.profiles}${x.source ? `<div class="small faint" title="Из источника">${icon("download")}${esc((S.sources.find((s) => s.id === x.source) || {}).name || "источник")}</div>` : ""}</td>
       <td class="actions">
         <button class="btn btn-sm btn-ghost" data-pxcheck>${icon("activity")}Проверить</button>
         <button class="icon-btn" data-pxdel title="Удалить">${icon("trash")}</button>
@@ -632,6 +649,12 @@ async function loadProxies() {
 function importTab(tab) {
   $$("#import-tabs .tab").forEach((t) => t.classList.toggle("active", t.dataset.itab === tab));
   $$("#import-overlay [data-ipane]").forEach((el) => { el.hidden = el.dataset.ipane !== tab; });
+  if (tab === "accounts") {
+    $("#acc-template-id").innerHTML = `<option value="">Без шаблона: по умолчанию</option>` + S.profiles.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
+    fillStatusSelect($("#acc-status"), "");
+    $("#acc-folder").value = S.folder || "";
+    previewAccounts();
+  }
 }
 async function importProfileFile(file) {
   if (!file) return;
@@ -750,8 +773,12 @@ async function openScripts(ids) {
   closeMenu();
   scriptsFor = ids;
   const one = S.profiles.find((p) => p.id === ids[0]);
-  $("#scripts-title").textContent = ids.length > 1 ? `Скрипт · ${ids.length} ${plural(ids.length, "профиль", "профиля", "профилей")}` : `Скрипт · ${one?.name || ""}`;
+  $("#scripts-title").textContent = ids.length > 1 ? `Автоматизация · ${ids.length} ${plural(ids.length, "профиль", "профиля", "профилей")}` : `Автоматизация · ${one?.name || ""}`;
   $("#scripts-overlay").hidden = false;
+  S.scenarios = await call("list_scenarios");
+  $("#scn-run-list").innerHTML = S.scenarios.map((s) => `<div class="script-item" data-runscn="${s.id}">
+      <div class="ext-icon">${icon("workflow")}</div><div class="ext-body"><b>${esc(s.name)}</b><p>${s.steps.length} ${plural(s.steps.length, "шаг", "шага", "шагов")}</p></div>
+      <button class="btn btn-sm btn-start" data-run>${icon("play")}Запустить</button></div>`).join("") || `<p class="muted small">Сценариев нет: создайте на странице «Сценарии»</p>`;
   const list = await call("list_scripts");
   $("#script-list").innerHTML = list.length ? list.map((x) => `
     <div class="script-item" data-script="${esc(x.name)}">
@@ -833,6 +860,7 @@ async function loadSettings() {
   S.statuses = st.statuses || [];
   renderStatusEdit(S.statuses);
   renderTrash(st.trash);
+  renderTelegram(st.telegram);
   applyTheme(st.theme);
   loadTasks();
   renderUpdate(st.update);
@@ -1005,7 +1033,7 @@ async function startSync() {
 /* ---------------------------------------------------------------- statuses, account, journal */
 const statusColor = (name) => (S.statuses.find((s) => s.name === name) || {}).color || "#8a90a6";
 function statusBadge(p) {
-  if (!p.status) return `<button class="pstatus empty" data-pstatus title="Задать статус">+ статус</button>`;
+  if (!p.status) return "";
   const c = statusColor(p.status);
   return `<button class="pstatus" data-pstatus style="color:${c};background:${c}22;border-color:${c}55" title="Сменить статус">${esc(p.status)}</button>`;
 }
@@ -1047,7 +1075,107 @@ async function updateTotp() {
 }
 function startTotp() { clearInterval(totpTimer); updateTotp(); totpTimer = setInterval(() => { if ($("#drawer-overlay").hidden) clearInterval(totpTimer); else updateTotp(); }, 1000); }
 const JOURNAL_ICON = { launch: "play", stop: "stop", ip: "globe", error: "alert", proxy: "shuffle", edit: "edit", status: "tag",
-  cookies: "cookie", trash: "trash", restore: "refresh", script: "terminal", warmup: "flame" };
+  cookies: "cookie", trash: "trash", restore: "refresh", script: "terminal", warmup: "flame", check: "scan" };
+async function loadExtra(id) {
+  $("#ip-extra").hidden = true;
+  if (!id) return;
+  const r = await call("profile_extra", id);
+  if (!r.ok || S.editing !== id) return;
+  $("#ip-extra").hidden = false;
+  $("#traffic-line").innerHTML = `Всего: <b>${esc(r.traffic)}</b> · последний запуск: ${esc(r.traffic_last)}${r.traffic_now ? ` · сейчас: <b>${esc(r.traffic_now)}</b>` : ""}`;
+  $("#ip-hist").innerHTML = (r.ip_history || []).map((h, i) => `<div class="${i ? "" : "cur"}">${h.cc ? `<span class="cc">${esc(h.cc)}</span>` : ""}<code>${esc(h.ip)}</code>
+    <small class="faint">${esc(new Date(h.at).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" }))}</small></div>`).join("")
+    || `<p class="muted small">Появится после первого запуска или проверки прокси</p>`;
+}
+
+/* ---------------------------------------------------------------- fingerprint report */
+let fprTimer = null;
+async function openFpReport(id, again = false) {
+  const p = S.profiles.find((x) => x.id === id);
+  S.fprFor = id;
+  $("#fpr-title").textContent = `Проверка отпечатка · ${p ? p.name : ""}`;
+  const cur = again ? {} : await call("fp_report", id);
+  $("#fpr-overlay").hidden = false;
+  if (!cur.rows || again) {
+    const r = await call("fp_check", id);
+    if (!r.ok) { renderFpReport({ error: r.error }); return; }
+  }
+  pollFpReport();
+}
+async function pollFpReport() {
+  clearTimeout(fprTimer);
+  if ($("#fpr-overlay").hidden || !S.fprFor) return;
+  const r = await call("fp_report", S.fprFor);
+  renderFpReport(r);
+  if (r.busy) fprTimer = setTimeout(pollFpReport, 1000);
+}
+function renderFpReport(r) {
+  $("#fpr-wait").hidden = !r.busy;
+  $("#fpr-msg").textContent = r.message || "Проверяю…";
+  $("#fpr-err").hidden = !r.error; $("#fpr-err").textContent = r.error ? `Не получилось: ${r.error}` : "";
+  $("#fpr-body").hidden = !r.rows || r.busy;
+  $("#fpr-again").disabled = !!r.busy;
+  if (!r.rows) return;
+  const lvl = r.score >= 85 ? "ok" : r.score >= 60 ? "warn" : "fail";
+  $("#fpr-score").className = `fpr-score ${lvl}`; $("#fpr-score").textContent = r.score;
+  const fails = r.rows.filter((x) => x.level === "fail").length, warns = r.rows.filter((x) => x.level === "warn").length;
+  $("#fpr-verdict").textContent = fails ? `Есть проблемы: ${fails}` : warns ? "В целом хорошо, есть замечания" : "Всё чисто";
+  $("#fpr-sub").textContent = `Проверено ${r.at}. Значения взяты изнутри профиля, так же их видят сайты.`;
+  const mark = { ok: "check", warn: "alert", fail: "x" };
+  $("#fpr-rows").innerHTML = r.rows.map((x) => `<tr class="fpr-${x.level}"><td class="fpr-ico">${icon(mark[x.level])}</td>
+    <td class="fpr-name">${esc(x.name)}</td><td><div class="fpr-val">${esc(x.value)}</div>${x.note ? `<small class="fpr-note">${esc(x.note)}</small>` : ""}</td></tr>`).join("");
+}
+
+/* ---------------------------------------------------------------- proxy sources */
+function openSources() { editSource(null); renderSources(); $("#src-overlay").hidden = false; }
+function renderSources() {
+  $("#src-list").innerHTML = (S.sources || []).map((s) => `
+    <div class="backup-item" data-src="${s.id}">
+      ${icon("download")}<div class="grow"><b>${esc(s.name)}</b>
+      <small class="muted">${s.count} прокси · ${s.every ? `обновление раз в ${s.every >= 60 ? `${s.every / 60} ч` : `${s.every} мин`}` : "вручную"}${s.fetched ? ` · загружен ${esc(new Date(s.fetched).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" }))}` : ""}</small>
+      ${s.error ? `<small class="err-text">${esc(s.error)}</small>` : ""}</div>
+      <button class="btn btn-sm btn-ghost" data-srcfetch>${icon("refresh")}Обновить</button>
+      <button class="icon-btn" data-srcedit title="Изменить">${icon("edit")}</button>
+      <button class="icon-btn" data-srcdel title="Удалить">${icon("trash")}</button>
+    </div>`).join("") || `<p class="muted small">Источников пока нет</p>`;
+}
+function editSource(s) {
+  S.srcEdit = s ? s.id : "";
+  $("#src-form-title").textContent = s ? `Изменить: ${s.name}` : "Добавить источник";
+  $("#src-name").value = s ? s.name : ""; $("#src-url").value = s ? s.url : "";
+  $("#src-type").value = s ? s.type : "http"; $("#src-every").value = String(s ? s.every : 60);
+  $("#src-cancel").hidden = !s;
+}
+async function saveSource() {
+  const btn = $("#src-save"); btn.disabled = true;
+  try {
+    const r = await call("save_proxy_source", { id: S.srcEdit, name: $("#src-name").value, url: $("#src-url").value.trim(),
+      type: $("#src-type").value, every: +$("#src-every").value });
+    if (r.ok) { toast(`Загружено прокси: ${r.count}${r.bad ? `, не разобрано строк: ${r.bad}` : ""}`); editSource(null); }
+    else toast(r.error, "err");
+    await loadProxies(); renderSources();
+  } finally { btn.disabled = false; }
+}
+
+/* ---------------------------------------------------------------- telegram */
+function renderTelegram(t) {
+  if (!t) return;
+  $("#tg-token").value = ""; $("#tg-token").placeholder = t.token_set ? `сохранён: ${t.token_hint}` : "123456789:AA…";
+  $("#tg-enabled").checked = t.enabled;
+  $$("[data-tgn]").forEach((c) => { c.checked = (t.notify || []).includes(c.dataset.tgn); });
+  const bot = t.username ? `<b>@${esc(t.username)}</b>` : "боту";
+  let html;
+  if (!t.enabled) html = `<span class="muted">Бот выключен</span>`;
+  else if (t.error) html = `<span class="err-text">${esc(t.error)}</span>`;
+  else if (t.bound) html = `<span class="ok-text">Работает, чат привязан</span>. Команды: /list /run /stop /stopall /shot /ip /scn /help`;
+  else html = `Отправьте ${bot} в Telegram сообщение <code class="tg-code">/start ${esc(t.code)}</code>, чтобы привязать свой чат`;
+  $("#tg-state").innerHTML = html;
+  $("#tg-unbind").hidden = !t.bound;
+  $("#tg-test").hidden = !t.bound;
+  clearTimeout(S.tgTimer);
+  if (t.enabled && !t.bound && S.page === "settings") S.tgTimer = setTimeout(async () => renderTelegram((await call("get_settings")).telegram), 3000);
+}
+
 async function loadJournal(id) {
   const list = await call("journal", id);
   $("#journal").innerHTML = list.map((e) => `<div class="jitem ${e.kind}">${icon(JOURNAL_ICON[e.kind] || "info")}
@@ -1153,18 +1281,144 @@ function hotkeys(e) {
   if (e.key === "Escape" && ids.length) { S.selected.clear(); renderProfiles(); }
 }
 
+/* ---------------------------------------------------------------- scenarios */
+const STEP_LABEL = { goto: "Открыть адрес", click: "Кликнуть", type: "Ввести текст", press: "Нажать клавишу", select: "Выбрать в списке",
+  wait: "Подождать", wait_for: "Дождаться элемента", scroll: "Прокрутить страницу", new_tab: "Новая вкладка", switch_tab: "Перейти на вкладку",
+  close_tab: "Закрыть вкладку", if_exists: "Если есть элемент", else: "Иначе", repeat: "Повторить", end: "Конец блока",
+  set_status: "Поставить статус", screenshot: "Скриншот", log: "Написать в статус", js: "Выполнить JavaScript", close: "Закрыть браузер" };
+const STEP_ICON = { goto: "globe", click: "pointer", type: "edit", press: "terminal", select: "check", wait: "clock", wait_for: "clock", scroll: "chevrons",
+  new_tab: "plus", switch_tab: "copy", close_tab: "x", if_exists: "help", else: "help", repeat: "refresh", end: "corner", set_status: "tag",
+  screenshot: "scan", log: "info", js: "code", close: "stop" };
+const STEP_DEFAULT = { goto: { url: "" }, click: { selector: "" }, type: { selector: "", text: "", clear: true }, press: { key: "Enter" },
+  select: { selector: "", value: "" }, wait: { min: 1, max: 3 }, wait_for: { selector: "", timeout: 15 }, scroll: { percent: 100 },
+  new_tab: { url: "" }, switch_tab: { index: 1 }, close_tab: {}, if_exists: { selector: "" }, else: {}, repeat: { times: 3 }, end: {},
+  set_status: { status: "" }, screenshot: {}, log: { text: "" }, js: { code: "() => document.title" }, close: {} };
+const SEL_PH = "#id, .class или text=Войти";
+function stepFields(st, i) {
+  const inp = (f, ph, cls = "") => `<input class="${cls}" data-f="${f}" value="${esc(st[f] ?? "")}" placeholder="${esc(ph)}">`;
+  const num = (f, label, step = "1") => `<label class="sf-num"><span>${label}</span><input type="number" step="${step}" data-f="${f}" value="${esc(st[f] ?? "")}"></label>`;
+  switch (st.type) {
+    case "goto": case "new_tab": return inp("url", "https://example.com", "grow");
+    case "click": case "if_exists": return inp("selector", SEL_PH, "grow");
+    case "type": return `${inp("selector", SEL_PH)}${inp("text", "текст, {login}, {password}", "grow")}<label class="check-row sf-check"><input type="checkbox" data-f="clear" ${st.clear !== false ? "checked" : ""}>очистить</label>`;
+    case "press": return inp("key", "Enter, Tab, Control+A");
+    case "select": return `${inp("selector", SEL_PH)}${inp("value", "значение option", "grow")}`;
+    case "wait": return `${num("min", "от, с", "0.5")}${num("max", "до, с", "0.5")}`;
+    case "wait_for": return `${inp("selector", SEL_PH, "grow")}${num("timeout", "ждать, с")}`;
+    case "scroll": return num("percent", "до, %");
+    case "switch_tab": return num("index", "номер");
+    case "repeat": return num("times", "раз");
+    case "set_status": return `<select data-f="status">${S.statuses.map((s) => `<option ${s.name === st.status ? "selected" : ""}>${esc(s.name)}</option>`).join("")}<option value="" ${!st.status ? "selected" : ""}>без статуса</option></select>`;
+    case "log": return inp("text", "текст, можно {name}", "grow");
+    case "js": return `<textarea class="code-area grow" rows="2" data-f="code">${esc(st.code ?? "")}</textarea>`;
+    default: return "";
+  }
+}
+function renderSteps() {
+  let depth = 0;
+  const opts = Object.entries(STEP_LABEL).map(([k, v]) => `<option value="${k}">${v}</option>`).join("");
+  $("#scn-steps").innerHTML = S.scn.steps.map((st, i) => {
+    if (st.type === "else" || st.type === "end") depth = Math.max(0, depth - 1);
+    const d = depth;
+    if (st.type === "if_exists" || st.type === "repeat" || st.type === "else") depth++;
+    return `<div class="step t-${st.type}" data-i="${i}" style="margin-left:${d * 22}px">
+      <span class="step-n">${i + 1}</span>
+      <select class="step-type" data-type>${opts.replace(`value="${st.type}"`, `value="${st.type}" selected`)}</select>
+      <div class="step-fields">${stepFields(st, i)}</div>
+      <div class="step-act">
+        <button class="icon-btn" data-up title="Выше">${icon("up")}</button><button class="icon-btn" data-down title="Ниже">${icon("down")}</button>
+        <button class="icon-btn" data-dup title="Копия">${icon("copy")}</button><button class="icon-btn" data-sdel title="Удалить">${icon("trash")}</button>
+      </div></div>`;
+  }).join("") || `<p class="muted small">Шагов нет. Добавьте первый шаг или запишите действия.</p>`;
+  $("#scn-count").textContent = `${S.scn.steps.length} ${plural(S.scn.steps.length, "шаг", "шага", "шагов")}`;
+}
+async function loadScenarios() {
+  S.scenarios = await call("list_scenarios");
+  $("#cnt-scn").textContent = S.scenarios.length;
+  if (S.page !== "scenarios") return;
+  $("#scn-empty").hidden = S.scenarios.length > 0;
+  $("#scn-grid").innerHTML = S.scenarios.map((s) => `<div class="scn-card" data-scn="${s.id}">
+      <div class="scn-head"><div class="ext-icon">${icon("workflow")}</div><div class="grow"><b>${esc(s.name)}</b>
+      <small class="muted">${s.steps.length} ${plural(s.steps.length, "шаг", "шага", "шагов")} · ${esc(ago(s.updated))}</small></div></div>
+      <div class="scn-steps-preview">${s.steps.slice(0, 5).map((st) => `<span>${icon(STEP_ICON[st.type] || "info")}${esc(STEP_LABEL[st.type])}</span>`).join("")}${s.steps.length > 5 ? `<span class="faint">ещё ${s.steps.length - 5}…</span>` : ""}</div>
+      <div class="scn-actions">
+        <button class="btn btn-sm btn-start" data-srun>${icon("play")}На выделенных</button>
+        <button class="btn btn-sm btn-ghost" data-sedit>${icon("edit")}Изменить</button>
+        <button class="icon-btn" data-sdup title="Копия">${icon("copy")}</button>
+        <button class="icon-btn" data-sdel2 title="Удалить">${icon("trash")}</button>
+      </div></div>`).join("");
+}
+function openScenario(scn) {
+  S.scn = JSON.parse(JSON.stringify(scn || { name: "", on_error: "stop", steps: [{ type: "goto", url: "" }] }));
+  $("#scn-title").textContent = S.scn.id ? "Изменить сценарий" : "Новый сценарий";
+  $("#scn-name").value = S.scn.name || "";
+  $("#scn-onerror").value = S.scn.on_error || "stop";
+  renderSteps();
+  $("#scn-overlay").hidden = false;
+}
+async function saveScenario() {
+  S.scn.name = $("#scn-name").value; S.scn.on_error = $("#scn-onerror").value;
+  const r = await call("save_scenario", S.scn);
+  if (!r.ok) { toast(r.error, "err"); return; }
+  toast("Сценарий сохранён");
+  closeOverlays();
+  loadScenarios();
+}
+async function runScenario(sid, ids) {
+  if (!ids.length) { toast("Выделите профили в списке профилей", "info"); return; }
+  const r = await call("run_scenario", ids, sid);
+  if (!r.ok) { toast(r.error, "err"); return; }
+  const s = (S.scenarios || []).find((x) => x.id === sid);
+  toast(`Сценарий «${s?.name || ""}»: ${ids.length} ${plural(ids.length, "профиль", "профиля", "профилей")}`, "info");
+  closeOverlays();
+  pollState();
+}
+function openRecord() {
+  const running = S.profiles.filter((p) => p.state === "running");
+  if (!running.length) { toast("Сначала запустите профиль, в котором будете записывать", "info"); return; }
+  $("#rec-profile").innerHTML = running.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
+  const sel = [...S.selected].find((id) => running.some((p) => p.id === id));
+  if (sel) $("#rec-profile").value = sel;
+  $("#rec-overlay").hidden = false;
+}
+function renderRecord(st) {
+  $("#rec-banner").hidden = !st.active;
+  if (st.active) $("#rec-text").innerHTML = `Запись в «<b>${esc(st.profile)}</b>»: ${st.events} ${plural(st.events, "действие", "действия", "действий")}`;
+}
+
+/* ---------------------------------------------------------------- accounts import */
+async function previewAccounts() {
+  const text = $("#acc-text").value;
+  if (!text.trim()) { $("#acc-preview").textContent = ""; return; }
+  const r = await call("parse_accounts", text, $("#acc-template").value, $("#acc-sep").value);
+  if (!r.ok) { $("#acc-preview").innerHTML = `<span class="err-text">${esc(r.error)}</span>`; return; }
+  const first = r.rows[0];
+  $("#acc-preview").innerHTML = `<span class="ok-text">Аккаунтов: ${r.rows.length}</span>${r.bad ? ` · <span class="err-text">с ошибкой: ${r.bad} (${esc(r.errors[0])})</span>` : ""}`
+    + (first ? `<br><span class="muted">Первый: ${Object.entries(first).map(([k, v]) => `${k} = ${esc(k === "password" ? "•••" : String(v).slice(0, 40))}`).join(", ")}</span>` : "");
+}
+async function importAccounts() {
+  const data = { text: $("#acc-text").value, template: $("#acc-template").value, sep: $("#acc-sep").value, template_id: $("#acc-template-id").value,
+    os: $("#acc-os").value, folder: $("#acc-folder").value.trim(), status: $("#acc-status").value };
+  const r = await call("import_accounts", data);
+  if (!r.ok) { toast(r.error, "err"); return; }
+  closeOverlays();
+  toast(`Создаю ${r.count} ${plural(r.count, "профиль", "профиля", "профилей")}${r.bad ? `, пропущено строк с ошибкой: ${r.bad}` : ""}…`, "info");
+  pollState();
+}
+
 /* ---------------------------------------------------------------- schedule */
 const DAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
-const ACTION_NAME = { start: "Запуск", stop: "Остановка", script: "Скрипт", warmup: "Прогрев" };
+const ACTION_NAME = { start: "Запуск", stop: "Остановка", script: "Скрипт", warmup: "Прогрев", scenario: "Сценарий" };
 let editingTask = null;
 async function loadTasks() {
+  if (!S.scenarios) S.scenarios = await call("list_scenarios");
   const list = await call("list_tasks");
   $("#task-list").innerHTML = list.map((t) => {
     const days = t.days.length === 7 ? "каждый день" : t.days.length === 5 && t.days.every((d) => d < 5) ? "по будням" : t.days.map((d) => DAYS[d]).join(", ");
     const target = t.target === "all" ? "все профили" : t.target === "folder" ? `папка «${esc(t.folder)}»` : `${t.ids.length} ${plural(t.ids.length, "профиль", "профиля", "профилей")}`;
     return `<div class="task-item ${t.enabled ? "" : "off"}" data-task="${t.id}">
       <div class="task-time">${esc(t.time)}</div>
-      <div class="grow"><b>${esc(t.name)}</b><small class="muted">${ACTION_NAME[t.action]}${t.action === "script" ? ` ${esc(t.script)}` : ""} · ${target} · ${days}</small>
+      <div class="grow"><b>${esc(t.name)}</b><small class="muted">${ACTION_NAME[t.action]}${t.action === "script" ? ` ${esc(t.script)}` : t.action === "scenario" ? ` «${esc((S.scenarios || []).find((s) => s.id === t.scenario)?.name || "удалён")}»` : ""} · ${target} · ${days}</small>
         ${t.last_run ? `<small class="faint">Последний запуск: ${esc(new Date(t.last_run).toLocaleString("ru-RU"))} · ${esc(t.last_result)}</small>` : ""}</div>
       <span class="toggle" title="${t.enabled ? "Выключить" : "Включить"}"><input type="checkbox" data-ttoggle ${t.enabled ? "checked" : ""}><i></i></span>
       <button class="icon-btn" data-trun title="Выполнить сейчас">${icon("play")}</button>
@@ -1185,6 +1439,9 @@ async function openTask(t = null) {
   const scripts = await call("list_scripts");
   $("#task-script").innerHTML = scripts.map((x) => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join("") || `<option value="">Скриптов нет</option>`;
   if (t?.script) $("#task-script").value = t.script;
+  S.scenarios = await call("list_scenarios");
+  $("#task-scenario").innerHTML = S.scenarios.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join("") || `<option value="">Сценариев нет</option>`;
+  if (t?.scenario) $("#task-scenario").value = t.scenario;
   $("#task-target").value = t?.target || "all";
   const folders = [...new Set(S.profiles.map((p) => p.folder).filter(Boolean))].sort();
   $("#task-folder").innerHTML = folders.map((f) => `<option value="${esc(f)}">${esc(f)}</option>`).join("") || `<option value="">Папок нет</option>`;
@@ -1195,14 +1452,17 @@ async function openTask(t = null) {
   $("#task-overlay").hidden = false;
 }
 function renderTaskForm() {
-  $("#task-script-row").style.visibility = $("#task-action").value === "script" ? "visible" : "hidden";
+  const act = $("#task-action").value;
+  $("#task-scn-row").hidden = act !== "scenario";
+  $("#task-script-row").hidden = act === "scenario";
+  $("#task-script-row").style.visibility = act === "script" ? "visible" : "hidden";
   $("#task-folder-row").style.visibility = $("#task-target").value === "folder" ? "visible" : "hidden";
   $("#task-ids-row").hidden = $("#task-target").value !== "profiles";
 }
 async function saveTask() {
   const t = {
     id: editingTask?.id, enabled: editingTask ? editingTask.enabled : true, name: $("#task-name").value, time: $("#task-time").value,
-    days: $$("#task-days input:checked").map((x) => Number(x.value)), action: $("#task-action").value, script: $("#task-script").value,
+    days: $$("#task-days input:checked").map((x) => Number(x.value)), action: $("#task-action").value, script: $("#task-script").value, scenario: $("#task-scenario").value,
     target: $("#task-target").value, folder: $("#task-folder").value, ids: [...$("#task-ids").selectedOptions].map((o) => o.value),
   };
   const r = await call("save_task", t);
@@ -1218,6 +1478,37 @@ function bind() {
   $("#btn-new").onclick = () => openDrawer(null);
   $("#btn-import-top").onclick = openImport;
   $("#btn-add-proxies").onclick = openImport;
+  $("#btn-px-sources").onclick = async () => { S.sources = await call("list_proxy_sources"); openSources(); };
+  $("#src-save").onclick = saveSource;
+  $("#src-cancel").onclick = () => editSource(null);
+  $("#src-list").addEventListener("click", async (e) => {
+    const row = e.target.closest("[data-src]"); if (!row) return;
+    const s = S.sources.find((x) => x.id === row.dataset.src); if (!s) return;
+    if (e.target.closest("[data-srcedit]")) editSource(s);
+    else if (e.target.closest("[data-srcfetch]")) {
+      const b = e.target.closest("button"); b.disabled = true;
+      const r = await call("fetch_proxy_source", s.id);
+      toast(r.ok ? `«${s.name}»: прокси ${r.count}` : r.error, r.ok ? "ok" : "err");
+      await loadProxies(); renderSources();
+    } else if (e.target.closest("[data-srcdel]")) {
+      const n = S.proxies.filter((x) => x.source === s.id && !x.profiles).length;
+      if (!(await confirmBox(`Удалить источник «${s.name}»?`, n ? `Его прокси без профилей (${n}) тоже удалятся.` : "", "Удалить"))) return;
+      await call("delete_proxy_source", s.id, true); await loadProxies(); renderSources();
+    }
+  });
+  $("#fpr-again").onclick = () => S.fprFor && openFpReport(S.fprFor, true);
+  $("#fpr-sites").onclick = async () => {
+    const r = await call("open_check_sites", S.fprFor);
+    if (!r.ok) toast(r.error, "err"); else toast("Открываю сайты проверки в профиле", "info");
+  };
+  $("#tg-save").onclick = async () => {
+    const r = await call("tg_save", { token: $("#tg-token").value.trim(), enabled: $("#tg-enabled").checked,
+      notify: $$("[data-tgn]").filter((c) => c.checked).map((c) => c.dataset.tgn) });
+    if (!r.ok) { toast(r.error, "err"); return; }
+    toast("Telegram: сохранено"); renderTelegram(r.telegram);
+  };
+  $("#tg-test").onclick = async () => { const r = await call("tg_test"); toast(r.ok ? "Сообщение отправлено" : r.error, r.ok ? "ok" : "err"); };
+  $("#tg-unbind").onclick = async () => { const r = await call("tg_unbind"); renderTelegram(r.telegram); };
   $("#btn-check-all-proxies").onclick = async () => { if (S.proxies.length) { await call("check_proxies", S.proxies.map((x) => x.id)); loadProxies(); } };
   $$("[data-action]").forEach((b) => b.addEventListener("click", () => (b.dataset.action === "new" ? openDrawer(null) : openImport())));
   $("#search").addEventListener("input", (e) => { S.search = e.target.value; renderProfiles(); });
@@ -1276,7 +1567,12 @@ function bind() {
   });
   $("#row-menu").addEventListener("click", (e) => { const w = e.target.closest("[data-w]"); if (w) return arrangeWindows(w.dataset.w); });
   $("#row-menu").addEventListener("click", (e) => { const s = e.target.closest("[data-st]"); if (s) setStatus(s.dataset.st); });
-  $("#row-menu").addEventListener("click", (e) => { const b = e.target.closest("[data-m]"); if (b) { const id = menuFor; closeMenu(); menuAction(b.dataset.m, [id]); } });
+  $("#row-menu").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-m]"); if (!b) return;
+    const id = menuFor;
+    if (b.dataset.m === "status") { e.stopPropagation(); const row = $(`tr[data-id="${id}"] [data-menu]`); closeMenu(); if (row) openStatusMenu(row, [id]); return; }
+    closeMenu(); menuAction(b.dataset.m, [id]);
+  });
   document.addEventListener("click", (e) => { if (!e.target.closest("#row-menu") && !e.target.closest("[data-menu]") && !e.target.closest("[data-pstatus]")) closeMenu(); });
   window.addEventListener("resize", closeMenu);
   $(".table-card").addEventListener("scroll", closeMenu);
@@ -1333,6 +1629,55 @@ function bind() {
     }
   });
   $("#check-all-px").addEventListener("change", (e) => { S.proxies.forEach((x) => (e.target.checked ? S.selectedPx.add(x.id) : S.selectedPx.delete(x.id))); loadProxies(); });
+
+  // scenarios
+  $("#scn-new").onclick = () => openScenario(null);
+  $("#scn-record").onclick = openRecord;
+  $("#rec-go").onclick = async () => { const r = await call("record_start", $("#rec-profile").value); if (!r.ok) { toast(r.error, "err"); return; } closeOverlays(); toast("Запись началась: действуйте в окне профиля", "info"); pollState(); };
+  $("#rec-stop").onclick = async () => {
+    const r = await call("record_stop"); pollState();
+    if (!r.ok) { toast(r.error, "err"); return; }
+    if (!r.steps.length) { toast("Ничего не записано", "info"); return; }
+    showPage("scenarios");
+    openScenario({ name: `Запись · ${r.profile}`, on_error: "stop", steps: r.steps });
+  };
+  $("#rec-cancel").onclick = async () => { await call("record_stop"); pollState(); toast("Запись отменена", "info"); };
+  $("#scn-save").onclick = saveScenario;
+  $("#scn-add").onclick = () => { S.scn.steps.push({ type: "click", ...STEP_DEFAULT.click }); renderSteps(); $("#scn-steps").lastElementChild?.scrollIntoView({ block: "nearest" }); };
+  $("#scn-steps").addEventListener("change", (e) => {
+    const row = e.target.closest("[data-i]"); if (!row) return;
+    const st = S.scn.steps[Number(row.dataset.i)];
+    if (e.target.matches("[data-type]")) { S.scn.steps[Number(row.dataset.i)] = { type: e.target.value, ...STEP_DEFAULT[e.target.value] }; renderSteps(); return; }
+    const f = e.target.dataset.f; if (!f) return;
+    st[f] = e.target.type === "checkbox" ? e.target.checked : e.target.type === "number" ? Number(e.target.value) : e.target.value;
+  });
+  $("#scn-steps").addEventListener("input", (e) => {
+    const row = e.target.closest("[data-i]"); const f = e.target.dataset.f; if (!row || !f || e.target.type === "checkbox") return;
+    S.scn.steps[Number(row.dataset.i)][f] = e.target.type === "number" ? Number(e.target.value) : e.target.value;
+  });
+  $("#scn-steps").addEventListener("click", (e) => {
+    const row = e.target.closest("[data-i]"); if (!row) return;
+    const i = Number(row.dataset.i), arr = S.scn.steps;
+    if (e.target.closest("[data-up]") && i > 0) [arr[i - 1], arr[i]] = [arr[i], arr[i - 1]];
+    else if (e.target.closest("[data-down]") && i < arr.length - 1) [arr[i + 1], arr[i]] = [arr[i], arr[i + 1]];
+    else if (e.target.closest("[data-dup]")) arr.splice(i + 1, 0, JSON.parse(JSON.stringify(arr[i])));
+    else if (e.target.closest("[data-sdel]")) arr.splice(i, 1);
+    else return;
+    renderSteps();
+  });
+  $("#scn-grid").addEventListener("click", async (e) => {
+    const card = e.target.closest("[data-scn]"); if (!card) return;
+    const s = S.scenarios.find((x) => x.id === card.dataset.scn); if (!s) return;
+    if (e.target.closest("[data-srun]")) return runScenario(s.id, [...S.selected]);
+    if (e.target.closest("[data-sedit]")) return openScenario(s);
+    if (e.target.closest("[data-sdup]")) { await call("duplicate_scenario", s.id); return loadScenarios(); }
+    if (e.target.closest("[data-sdel2]") && await confirmBox("Удалить сценарий?", s.name)) { await call("delete_scenario", s.id); loadScenarios(); }
+  });
+  $("#scn-run-list").addEventListener("click", (e) => { const it = e.target.closest("[data-runscn]"); if (it && e.target.closest("[data-run]")) runScenario(it.dataset.runscn, scriptsFor); });
+  // accounts import
+  $("#btn-import-acc").onclick = importAccounts;
+  ["#acc-text", "#acc-template"].forEach((s) => $(s).addEventListener("input", () => { clearTimeout(S.accDeb); S.accDeb = setTimeout(previewAccounts, 300); }));
+  $("#acc-sep").addEventListener("change", previewAccounts);
 
   // account tab
   $("#profile-form").totp.addEventListener("input", () => { clearTimeout(S.totpDeb); S.totpDeb = setTimeout(updateTotp, 300); });
@@ -1518,6 +1863,7 @@ async function bootUnlocked() {
   S.proxies = await call("list_proxies");
   $("#cnt-proxies").textContent = S.proxies.length;
   call("list_extensions").then((x) => { $("#cnt-ext").textContent = x.length; });
+  loadScenarios();
   const loop = async () => { await pollState(); setTimeout(loop, document.hidden ? 4000 : 1000); };
   loop();
 }

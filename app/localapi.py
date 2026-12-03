@@ -16,6 +16,10 @@ or `?token=`). Every endpoint returns JSON: {"ok": true, ...} or {"ok": false, "
     POST /api/v1/profiles/<id>/script           {"name": "x.py", "wait": true}  run a script from the scripts folder
     POST /api/v1/profiles/<id>/warmup           cookie warm-up (launches the profile if needed)
     GET  /api/v1/scripts                        list scripts
+    GET  /api/v1/scenarios                      list scenarios
+    POST /api/v1/profiles/<id>/scenario         {"id": scenario_id, "wait": true}  run a scenario
+    POST /api/v1/profiles/<id>/fpcheck          start the fingerprint self-check
+    GET  /api/v1/profiles/<id>/fpcheck          its report: {busy, score, rows: [{name, value, level, note}]}
     GET  /api/v1/sync                           synchronizer state
     POST /api/v1/sync                           {"leader": id, "followers": [ids]}  start (profiles must be running)
     POST /api/v1/sync/align                     open the leader's tabs in the followers
@@ -152,6 +156,9 @@ def route(b: Any, method: str, parts: list, query: Dict[str, Any], body: Any) ->
         return 200, {"ok": True, **b._api_status()}
     if parts == ["scripts"] and method == "GET":
         return 200, {"ok": True, "scripts": b.list_scripts()}
+    if parts == ["scenarios"] and method == "GET":
+        return 200, {"ok": True, "scenarios": [{"id": s["id"], "name": s["name"], "steps": len(s["steps"])}
+                                                for s in b.list_scenarios()]}
     if parts[:1] == ["sync"]:
         if parts == ["sync"] and method == "GET":
             return 200, {"ok": True, **b._sync_state()}
@@ -194,8 +201,21 @@ def route(b: Any, method: str, parts: list, query: Dict[str, Any], body: Any) ->
         if action == "cookies" and method == "POST":
             text = body if isinstance(body, str) else json.dumps(body)
             return _result(b.import_cookies([pid], text))
+        if action == "scenario" and method == "POST":
+            from . import scenarios as _sc
+
+            scn = _sc.get(str(opts.get("id") or ""))
+            if not scn:
+                raise ApiError(404, "Сценарий не найден")
+            if opts.get("wait", True) and b._launcher.is_running(pid):
+                return _result(b._api_command(pid, "scenario", timeout=None, scenario=scn))
+            return _result(b.run_scenario([pid], scn["id"]))
         if action == "warmup" and method == "POST":
             return _result(b.warmup_profiles([pid]))
+        if action == "fpcheck" and method == "POST":
+            return _result(b.fp_check(pid))
+        if action == "fpcheck" and method == "GET":
+            return 200, {"ok": True, "report": b.fp_report(pid)}
         if action == "script" and method == "POST":
             if opts.get("wait", True):
                 return _result(b._api_command(pid, "script", timeout=None, name=opts.get("name", "")))

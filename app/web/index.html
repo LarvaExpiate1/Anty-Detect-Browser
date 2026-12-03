@@ -19,6 +19,7 @@
       <a class="nav-item active" data-page="profiles"><span data-icon="users"></span>Профили<span class="nav-count" id="cnt-profiles">0</span></a>
       <div class="folders" id="folders"></div>
       <a class="nav-item" data-page="proxies"><span data-icon="globe"></span>Прокси<span class="nav-count" id="cnt-proxies">0</span></a>
+      <a class="nav-item" data-page="scenarios"><span data-icon="workflow"></span>Сценарии<span class="nav-count" id="cnt-scn">0</span></a>
       <a class="nav-item" data-page="extensions"><span data-icon="puzzle"></span>Расширения<span class="nav-count" id="cnt-ext">0</span></a>
       <a class="nav-item" data-page="settings"><span data-icon="settings"></span>Настройки<span class="nav-dot" id="update-dot" hidden></span></a>
     </nav>
@@ -38,6 +39,11 @@
       <span class="sync-dot"></span><span id="sync-text"></span>
       <button class="btn btn-sm btn-ghost" id="sync-align" title="Открыть у ведомых те же вкладки, что у ведущего"><span data-icon="refresh"></span>Выровнять вкладки</button>
       <button class="btn btn-sm btn-danger" id="sync-stop"><span data-icon="stop"></span>Остановить</button>
+    </div>
+    <div class="setup-banner rec" id="rec-banner" hidden>
+      <span class="rec-dot"></span><span id="rec-text"></span>
+      <button class="btn btn-sm btn-ghost" id="rec-cancel">Отменить</button>
+      <button class="btn btn-sm btn-primary" id="rec-stop"><span data-icon="stop"></span>Остановить и открыть</button>
     </div>
     <div class="setup-banner" id="bulk-banner" hidden><span class="spinner"></span><span id="bulk-text"></span></div>
     <div class="setup-banner update" id="update-banner" hidden>
@@ -69,7 +75,7 @@
             <th class="col-check"><label class="check"><input type="checkbox" id="check-all"><span></span></label></th>
             <th class="sortable" data-sort="name">Название</th><th class="sortable" data-sort="state">Статус</th>
             <th class="sortable" data-sort="proxy">Прокси</th><th class="sortable" data-sort="last_launch">Запуск</th>
-            <th>Заметка</th><th class="col-actions"></th>
+            <th class="col-notes">Заметка</th><th class="col-actions"></th>
           </tr></thead>
           <tbody id="profiles-body"></tbody>
         </table>
@@ -93,6 +99,7 @@
           <p class="subtitle">Сохранённые прокси. Их можно выбрать при создании профиля</p>
         </div>
         <div class="top-actions">
+          <button class="btn btn-ghost" id="btn-px-sources" title="Списки прокси по ссылке от провайдера"><span data-icon="download"></span>Источники</button>
           <button class="btn btn-ghost" id="btn-check-all-proxies"><span data-icon="activity"></span>Проверить все</button>
           <button class="btn btn-primary" id="btn-add-proxies"><span data-icon="plus"></span>Добавить прокси</button>
         </div>
@@ -101,7 +108,7 @@
         <table class="table">
           <thead><tr>
             <th class="col-check"><label class="check"><input type="checkbox" id="check-all-px"><span></span></label></th>
-            <th>Прокси</th><th>Статус</th><th>Внешний IP</th><th>Часовой пояс</th><th>Профилей</th><th class="col-actions"></th>
+            <th>Прокси</th><th>Статус</th><th>Внешний IP</th><th>Тип IP / провайдер</th><th>Профилей</th><th class="col-actions"></th>
           </tr></thead>
           <tbody id="proxies-body"></tbody>
         </table>
@@ -113,6 +120,26 @@
         </div>
       </div>
     </section>
+    <!-- ========== SCENARIOS ========== -->
+    <section class="page" id="page-scenarios" hidden>
+      <header class="topbar">
+        <div>
+          <h1>Сценарии</h1>
+          <p class="subtitle">Автоматизация без кода: шаги, циклы, условия. Запуск на профилях, по расписанию или через API</p>
+        </div>
+        <div class="top-actions">
+          <button class="btn btn-ghost" id="scn-record" title="Записать действия в окне запущенного профиля"><span data-icon="record"></span>Записать</button>
+          <button class="btn btn-primary" id="scn-new"><span data-icon="plus"></span>Новый сценарий</button>
+        </div>
+      </header>
+      <div class="scn-grid" id="scn-grid"></div>
+      <div class="empty" id="scn-empty" hidden>
+        <div class="empty-icon"><span data-icon="workflow"></span></div>
+        <h3>Сценариев пока нет</h3>
+        <p class="muted">Соберите шаги вручную или нажмите «Записать»: всё, что вы сделаете в окне профиля, превратится в сценарий.</p>
+      </div>
+    </section>
+
     <!-- ========== EXTENSIONS ========== -->
     <section class="page" id="page-extensions" hidden>
       <header class="topbar">
@@ -215,6 +242,27 @@
             <div><kbd>Ctrl</kbd>+<kbd>E</kbd><span>изменить (один) / массово</span></div>
             <div><kbd>Del</kbd><span>удалить выделенные в корзину</span></div>
             <div><kbd>Esc</kbd><span>закрыть окно, снять выделение</span></div>
+          </div>
+        </div>
+
+        <div class="set-card">
+          <h3><span data-icon="send"></span>Telegram-бот</h3>
+          <p class="muted small">Уведомления о сбоях, мёртвых прокси, задачах и сценариях, а ещё управление с телефона: список, запуск, остановка,
+            скриншот окна. Создайте бота у <b>@BotFather</b> (команда /newbot) и вставьте его токен.</p>
+          <label class="field"><span>Токен бота</span><input id="tg-token" autocomplete="off" placeholder="123456789:AA…"></label>
+          <label class="check-row"><input type="checkbox" id="tg-enabled"> Включить бота</label>
+          <div class="field"><span>Присылать уведомления</span>
+            <div class="tg-notify">
+              <label class="check-row"><input type="checkbox" data-tgn="error"> сбой профиля</label>
+              <label class="check-row"><input type="checkbox" data-tgn="proxy"> прокси не отвечает</label>
+              <label class="check-row"><input type="checkbox" data-tgn="task"> задача по расписанию</label>
+              <label class="check-row"><input type="checkbox" data-tgn="scenario"> сценарий завершён</label>
+            </div></div>
+          <div class="tg-state small" id="tg-state"></div>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" id="tg-save"><span data-icon="check"></span>Сохранить</button>
+            <button class="btn btn-ghost btn-sm" id="tg-test"><span data-icon="send"></span>Тестовое сообщение</button>
+            <button class="btn btn-ghost btn-sm" id="tg-unbind" hidden>Отвязать чат</button>
           </div>
         </div>
 
@@ -331,6 +379,12 @@
           <div class="proxy-result" id="proxy-result"></div>
         </div>
         <div class="info-box"><span data-icon="info"></span><div>Часовой пояс, язык, геолокация и WebRTC-IP автоматически подстраиваются под IP прокси. Отключить это можно на вкладке «Дополнительно».</div></div>
+        <div class="ip-extra" id="ip-extra" hidden>
+          <h4 class="sub-h">Трафик <small class="faint">(примерно, по заголовкам ответов)</small></h4>
+          <p class="small" id="traffic-line"></p>
+          <h4 class="sub-h">История IP</h4>
+          <div class="ip-hist" id="ip-hist"></div>
+        </div>
       </div>
       <div class="tab-pane" data-pane="fp" hidden>
         <div class="field"><span>Операционная система</span>
@@ -403,7 +457,28 @@
     <div class="drawer-head"><h2>Импорт</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
     <div class="tabs" id="import-tabs">
       <button class="tab active" data-itab="proxies">Список прокси</button>
+      <button class="tab" data-itab="accounts">Аккаунты</button>
       <button class="tab" data-itab="profile">Профиль из файла</button>
+    </div>
+    <div class="modal-body" data-ipane="accounts" hidden>
+      <p class="hint" style="margin-top:0">Одна строка: один аккаунт и один профиль. Последнее поле забирает остаток строки, поэтому прокси
+        <code>host:port:user:pass</code> или cookies (JSON или base64) ставьте в конец.</p>
+      <div class="row2">
+        <label class="field grow"><span>Формат строки</span><input id="acc-template" value="login:password:proxy" list="acc-formats"></label>
+        <label class="field"><span>Разделитель</span><select id="acc-sep"><option value=":">:</option><option value=";">;</option><option value="|">|</option><option value="tab">Tab</option></select></label>
+      </div>
+      <datalist id="acc-formats"><option value="login:password:proxy"><option value="login:password:totp:proxy"><option value="login:password:totp:cookies"><option value="login:password:proxy:cookies"><option value="name:login:password:proxy"></datalist>
+      <p class="hint small">Поля: login, password, totp (ключ 2FA), proxy, cookies, name, notes, skip (пропустить).</p>
+      <label class="field"><textarea id="acc-text" rows="7" class="code-area" placeholder="mail@example.com:password:1.2.3.4:8080:user:pass"></textarea></label>
+      <p class="small" id="acc-preview"></p>
+      <div class="row2">
+        <label class="field grow"><span>Шаблон настроек</span><select id="acc-template-id"></select></label>
+        <label class="field"><span>ОС</span><select id="acc-os"><option value="">как в шаблоне / Windows</option><option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux</option><option value="mix">случайно</option></select></label>
+      </div>
+      <div class="row2">
+        <label class="field grow"><span>Папка</span><input id="acc-folder" list="folder-list"></label>
+        <label class="field"><span>Статус</span><select id="acc-status"></select></label>
+      </div>
     </div>
     <div class="modal-body" data-ipane="profile" hidden>
       <label class="dropzone" id="profile-drop">
@@ -427,6 +502,7 @@
     <div class="drawer-foot">
       <button class="btn btn-ghost" data-close>Отмена</button>
       <button class="btn btn-primary" id="btn-import" data-ipane="proxies"><span data-icon="check"></span>Добавить</button>
+      <button class="btn btn-primary" id="btn-import-acc" data-ipane="accounts" hidden><span data-icon="check"></span>Создать профили</button>
     </div>
   </div>
 </div>
@@ -540,6 +616,52 @@
   </div>
 </div>
 
+<!-- modal: fingerprint check report -->
+<div class="overlay center" id="fpr-overlay" hidden>
+  <div class="modal wide">
+    <div class="drawer-head"><h2 id="fpr-title">Проверка отпечатка</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
+    <div class="modal-body">
+      <div class="fpr-wait" id="fpr-wait"><span class="spinner"></span><span id="fpr-msg">Запускаю проверку…</span></div>
+      <div id="fpr-body" hidden>
+        <div class="fpr-head"><div class="fpr-score" id="fpr-score"></div>
+          <div class="grow"><b id="fpr-verdict"></b><div class="muted small" id="fpr-sub"></div></div></div>
+        <table class="table fpr-table"><tbody id="fpr-rows"></tbody></table>
+      </div>
+      <p class="err-text" id="fpr-err" hidden></p>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn btn-ghost" id="fpr-sites" title="Открыть в профиле browserleaks, creepjs, pixelscan"><span data-icon="globe"></span>Открыть сайты проверки</button>
+      <span class="grow"></span>
+      <button class="btn btn-ghost" id="fpr-again"><span data-icon="refresh"></span>Проверить ещё раз</button>
+      <button class="btn btn-primary" data-close>Готово</button>
+    </div>
+  </div>
+</div>
+
+<!-- modal: proxy sources -->
+<div class="overlay center" id="src-overlay" hidden>
+  <div class="modal wide">
+    <div class="drawer-head"><h2>Источники прокси</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
+    <div class="modal-body">
+      <p class="muted small" style="margin-top:0">Ссылка из кабинета провайдера, которая отдаёт список прокси текстом (по одному на строку) или JSON.
+        Список загружается в «Прокси» и обновляется по расписанию: пропавшие из списка прокси удаляются, если ими не пользуется ни один профиль.</p>
+      <div class="backup-list" id="src-list"></div>
+      <h4 class="sub-h" id="src-form-title">Добавить источник</h4>
+      <div class="row2">
+        <label class="field grow"><span>Название</span><input id="src-name" placeholder="Например: резидентные US"></label>
+        <label class="field"><span>Тип прокси в списке</span><select id="src-type"><option value="http">HTTP</option><option value="socks5">SOCKS5</option><option value="socks4">SOCKS4</option></select></label>
+      </div>
+      <label class="field"><span>Ссылка</span><input id="src-url" placeholder="https://provider.com/api/proxies?key=…&format=txt"></label>
+      <label class="field"><span>Обновлять</span><select id="src-every"><option value="0">только вручную</option><option value="30">каждые 30 минут</option>
+        <option value="60">каждый час</option><option value="360">каждые 6 часов</option><option value="1440">раз в сутки</option></select></label>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn btn-ghost" id="src-cancel" hidden>Отменить правку</button><span class="grow"></span>
+      <button class="btn btn-primary" id="src-save"><span data-icon="download"></span>Сохранить и загрузить</button>
+    </div>
+  </div>
+</div>
+
 <!-- modal: synchronizer -->
 <div class="overlay center" id="sync-overlay" hidden>
   <div class="modal">
@@ -561,6 +683,44 @@
   </div>
 </div>
 
+<!-- modal: scenario editor -->
+<div class="overlay center" id="scn-overlay" hidden>
+  <div class="modal wide scn-modal">
+    <div class="drawer-head"><h2 id="scn-title">Сценарий</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
+    <div class="modal-body scn-body">
+      <div class="row2">
+        <label class="field grow"><span>Название</span><input id="scn-name" placeholder="Например: вход в аккаунт"></label>
+        <label class="field"><span>При ошибке шага</span><select id="scn-onerror"><option value="stop">остановить сценарий</option><option value="skip">пропустить шаг</option></select></label>
+      </div>
+      <p class="hint small">Селектор: CSS (<code>#login</code>, <code>button.submit</code>) или по тексту (<code>text=Войти</code>). В тексте работают
+        <code>{login}</code> <code>{password}</code> <code>{totp}</code> <code>{name}</code> <code>{i}</code> (номер повтора) <code>{random}</code> и спинтакс <code>{a|b}</code>.</p>
+      <div class="steps" id="scn-steps"></div>
+      <div class="btn-row"><button class="btn btn-ghost btn-sm" id="scn-add"><span data-icon="plus"></span>Добавить шаг</button></div>
+    </div>
+    <div class="drawer-foot">
+      <span class="muted small" id="scn-count"></span><span class="grow"></span>
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button class="btn btn-primary" id="scn-save"><span data-icon="check"></span>Сохранить</button>
+    </div>
+  </div>
+</div>
+
+<!-- modal: start recording -->
+<div class="overlay center" id="rec-overlay" hidden>
+  <div class="modal">
+    <div class="drawer-head"><h2>Записать сценарий</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
+    <div class="modal-body">
+      <p class="muted small" style="margin-top:0">Работайте в окне выбранного профиля: клики, ввод, выбор в списках, клавиши, прокрутка и переходы
+        запишутся шагами. Паузы длиннее 2 секунд станут шагом «подождать». После остановки сценарий откроется в редакторе.</p>
+      <label class="field"><span>Запущенный профиль</span><select id="rec-profile"></select></label>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button class="btn btn-primary" id="rec-go"><span data-icon="record"></span>Начать запись</button>
+    </div>
+  </div>
+</div>
+
 <!-- modal: schedule task -->
 <div class="overlay center" id="task-overlay" hidden>
   <div class="modal">
@@ -574,8 +734,9 @@
       <div class="row2">
         <label class="field"><span>Действие</span><select id="task-action">
           <option value="start">Запустить</option><option value="warmup">Прогреть cookies</option>
-          <option value="script">Выполнить скрипт</option><option value="stop">Остановить</option></select></label>
+          <option value="scenario">Выполнить сценарий</option><option value="script">Выполнить скрипт</option><option value="stop">Остановить</option></select></label>
         <label class="field grow" id="task-script-row"><span>Скрипт</span><select id="task-script"></select></label>
+        <label class="field grow" id="task-scn-row" hidden><span>Сценарий</span><select id="task-scenario"></select></label>
       </div>
       <div class="row2">
         <label class="field"><span>Профили</span><select id="task-target">
@@ -611,7 +772,10 @@
   <div class="modal">
     <div class="drawer-head"><h2 id="scripts-title">Запустить скрипт</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
     <div class="modal-body">
-      <p class="hint">Остановленные профили запустятся, скрипт выполнится после старта. В запущенных выполнится сразу. Ход работы виден в колонке «Статус».</p>
+      <p class="hint">Остановленные профили запустятся, сценарий или скрипт выполнится после старта. В запущенных выполнится сразу. Ход работы виден в колонке «Статус».</p>
+      <h4 class="sub-h">Сценарии</h4>
+      <div class="script-list" id="scn-run-list"></div>
+      <h4 class="sub-h">Скрипты Python</h4>
       <div class="script-list" id="script-list"></div>
     </div>
     <div class="drawer-foot">

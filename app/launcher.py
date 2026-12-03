@@ -76,7 +76,9 @@ class BrowserSession(threading.Thread):
                  on_ip: Optional[IpCallback] = None, headless: bool = False,
                  script: str = "", extra_urls: Optional[List[str]] = None,
                  warmup: Optional[Dict[str, Any]] = None,
-                 replace_proxy: Optional[ReplaceProxyCallback] = None):
+                 replace_proxy: Optional[ReplaceProxyCallback] = None,
+                 scenario: Optional[Dict[str, Any]] = None,
+                 set_status: Optional[Callable[[str, str], None]] = None):
         super().__init__(daemon=True, name=f"profile-{profile.id}")
         self.profile = profile
         self.on_status = on_status
@@ -89,11 +91,14 @@ class BrowserSession(threading.Thread):
         self.extra_urls = list(extra_urls or [])
         self.warmup = warmup
         self.replace_proxy = replace_proxy
+        self.scenario = scenario
+        self.set_status = set_status
         self._stop = threading.Event()
         self._commands: "queue.Queue[Tuple[str, Dict[str, Any], Future]]" = queue.Queue()
         self.ready = threading.Event()        # set once the browser window is up
         self.error: Optional[str] = None
         self.tabs: List[str] = []
+        self.traffic = 0                      # bytes received this session (by Content-Length, approximate)
         self.sync_leader = None               # sync.Leader while this profile leads a synchronization
         self.sync_follower = None             # sync.Follower while it repeats the leader's actions
 
@@ -134,7 +139,36 @@ class BrowserSession(threading.Thread):
             return self._run_script(ctx, kw["name"])
         if name == "warmup":
             return self._run_warmup(ctx, kw)
+        if name == "scenario":
+            return self._run_scenario(ctx, kw["scenario"])
+        if name == "shot":
+            pages = [p for p in ctx.pages if not p.is_closed()]
+            if not pages:
+                raise RuntimeError("Нет открытых вкладок")
+            page = pages[-1]
+            return page.screenshot(type="jpeg", quality=70, timeout=20000), page.url
+        if name == "fpcheck":
+            from .netinfo import FP_JS
+
+            page = ctx.new_page()
+            try:
+                try:
+                    page.goto("https://example.com/", timeout=30000, wait_until="domcontentloaded")
+                except Exception:  # noqa: BLE001  (offline: still read the local values)
+                    pass
+                return page.evaluate(FP_JS)
+            finally:
+                try:
+                    page.close()
+                except Exception:  # noqa: BLE001
+                    pass
         raise ValueError(f"Неизвестная команда: {name}")
+
+    def _count(self, response) -> None:
+        try:
+            self.traffic += int(response.headers.get("content-length") or 0) + 300  # + headers
+        except (ValueError, TypeError):
+            pass
 
     def _drain(self, ctx) -> None:
         while True:
@@ -172,6 +206,31 @@ class BrowserSession(threading.Thread):
             traceback.print_exc()
             self.on_status(pid, f"работает · ошибка скрипта {name}: {exc}"[:200])
             raise
+
+    def _run_scenario(self, ctx, scn: Dict[str, Any]) -> int:
+        from .scenarios import Runner
+
+        pid, name = self.profile.id, scn.get("name", "сценарий")
+        self.on_status(pid, f"работает · сценарий {name}…")
+        info = {"name": self.profile.name, "login": self.profile.login, "password": self.profile.password,
+                "totp_secret": self.profile.totp}
+
+        def log(text: Any) -> None:
+            print(f"[{self.profile.name}] {name}: {text}")
+            self.on_status(pid, f"работает · {name}: {text}"[:200])
+
+        runner = Runner(ctx, info, log, self._stop,
+                        set_status=(lambda st: self.set_status(pid, st)) if self.set_status else None,
+                        on_error=scn.get("on_error", "stop"))
+        try:
+            n = runner.run(scn.get("steps") or [])
+        except Exception as exc:
+            self.on_status(pid, f"работает · ошибка сценария {name}: {exc}"[:200])
+            raise
+        self.on_status(pid, f"работает · сценарий {name} выполнен: шагов {n}")
+        if runner.closed:
+            self._stop.set()
+        return n
 
     def _run_warmup(self, ctx, opts: Dict[str, Any]) -> int:
         from .warmup import run_warmup
@@ -261,6 +320,7 @@ class BrowserSession(threading.Thread):
             with Camoufox(**opts) as ctx:
                 closed = threading.Event()
                 ctx.on("close", lambda *_: closed.set())
+                ctx.on("response", self._count)
                 self._apply_cookies(ctx)
                 urls = startup_urls(self.profile) + self.extra_urls
                 first = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -280,6 +340,11 @@ class BrowserSession(threading.Thread):
                 if self.script:
                     try:
                         self._run_script(ctx, self.script)
+                    except Exception:  # noqa: BLE001  already reported in the status
+                        pass
+                if self.scenario:
+                    try:
+                        self._run_scenario(ctx, self.scenario)
                     except Exception:  # noqa: BLE001  already reported in the status
                         pass
                 tick = 0
@@ -337,6 +402,7 @@ class Launcher:
         self.on_exit = on_exit
         self.on_ip = on_ip
         self.replace_proxy = replace_proxy
+        self.set_profile_status: Optional[Callable[[str, str], None]] = None
         self.sessions: Dict[str, BrowserSession] = {}
         self._lock = threading.Lock()
 
@@ -353,6 +419,7 @@ class Launcher:
             if self.is_running(profile.id):
                 return False
             kw.setdefault("replace_proxy", self.replace_proxy)
+            kw.setdefault("set_status", self.set_profile_status)
             s = BrowserSession(profile, self.on_status, self.on_exit, addons, on_ip=self.on_ip, **kw)
             self.sessions[profile.id] = s
             s.start()
