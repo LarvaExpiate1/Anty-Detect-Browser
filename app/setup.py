@@ -5,6 +5,19 @@ import threading
 import traceback
 from typing import Any, Dict
 
+# camoufox's package imports are not safe to run from two threads at once (Python raises
+# _DeadlockError: setup thread vs. "create profile" / proxy check). Import it under one lock.
+_IMPORT_LOCK = threading.RLock()
+
+
+def import_camoufox() -> None:
+    with _IMPORT_LOCK:
+        import camoufox  # noqa: F401
+        import camoufox.fingerprints  # noqa: F401
+        import camoufox.geolocation  # noqa: F401
+        import camoufox.pkgman  # noqa: F401
+        import camoufox.sync_api  # noqa: F401
+
 
 class BrowserSetup:
     def __init__(self) -> None:
@@ -33,6 +46,7 @@ class BrowserSetup:
 
     def _run(self) -> None:
         try:
+            import_camoufox()
             from camoufox.pkgman import camoufox_path
 
             try:

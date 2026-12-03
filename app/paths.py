@@ -26,9 +26,12 @@ def _data_dir() -> Path:
 DATA_DIR = _data_dir()
 PROFILES_DIR = DATA_DIR / "profiles"
 EXTENSIONS_DIR = DATA_DIR / "extensions"
+BACKUPS_DIR = DATA_DIR / "backups"
+SCRIPTS_DIR = DATA_DIR / "scripts"
+UPDATES_DIR = DATA_DIR / "updates"
 PROXIES_FILE = DATA_DIR / "proxies.json"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 LOG_FILE = DATA_DIR / "app.log"
 
-for _d in (DATA_DIR, PROFILES_DIR, EXTENSIONS_DIR):
+for _d in (DATA_DIR, PROFILES_DIR, EXTENSIONS_DIR, BACKUPS_DIR, SCRIPTS_DIR):
     _d.mkdir(parents=True, exist_ok=True)

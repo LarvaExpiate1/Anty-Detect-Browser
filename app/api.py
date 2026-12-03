@@ -3,25 +3,39 @@
 from __future__ import annotations
 
 import base64
+import functools
+import inspect
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import __version__, cookies, extensions, paths
+from . import __version__, backup, cookies, extensions, paths, scripts, secure
 from .launcher import Launcher
+from .localapi import LocalApiServer
 from .proxy import check_proxy, parse_proxy
 from .setup import BrowserSetup
 from .storage import COLORS, OS_CHOICES, Profile, ProfileStore, ProxyStore, Settings, profile_from_dict
+from .updater import Updater
 
 EDITABLE = {"name", "os", "proxy", "change_ip_url", "start_url", "notes", "tags", "color", "pinned",
-            "locale", "geoip", "block_webrtc", "block_images", "restore_tabs", "use_extensions", "economy"}
+            "locale", "geoip", "block_webrtc", "block_images", "restore_tabs", "use_extensions", "economy",
+            "folder"}
+# settings the UI may change (password, token and bookkeeping have their own methods)
+USER_SETTINGS = {"check_proxy_before_launch": bool, "api_enabled": bool, "api_port": int,
+                 "backup_enabled": bool, "backup_keep": int, "backup_with_browser_data": bool,
+                 "update_check": bool, "check_sites": list}
+# callable while the app is locked with a password
+UNLOCKED_METHODS = {"app_info", "unlock", "setup_status", "get_state", "running_count", "shutdown"}
 STATE_KEYS = ("state", "status_text", "running", "last_ip", "last_country", "launches", "last_launch")
 
 
@@ -43,21 +57,60 @@ def _proxy_info(url: str) -> Optional[Dict[str, Any]]:
         return {"scheme": "?", "host": url, "port": 0, "auth": False}
 
 
+def _guard(fn):
+    """Refuse calls while the app is locked with a password."""
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        if not self._unlocked and not getattr(self._trusted, "ok", False):
+            raise PermissionError("Приложение заблокировано: введите пароль")
+        return fn(self, *args, **kwargs)
+
+    wrapper.__signature__ = inspect.signature(fn)  # pywebview reads the parameter names
+    return wrapper
+
+
 class Api:
+    """Every attribute that is not an API method MUST start with "_": pywebview walks all
+    public attributes of this object, and walking the native window hangs the app."""
+
+    _trusted = threading.local()  # set in local REST API threads: they have their own token
+
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._window = None                     # set by main.py (for native file dialogs)
+        self._force_quit = False
+        self._settings = Settings()
+        self._unlocked = not self._settings.get("password_hash")
         self._profiles = ProfileStore()
         self._proxies = ProxyStore()
-        self._settings = Settings()
         self._status: Dict[str, str] = {}
-        self._launcher = Launcher(self._on_status, self._on_exit)
+        self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="check")
+        self._launcher = Launcher(self._on_status, self._on_exit, self._on_ip)
         self._setup = BrowserSetup()
         self._setup.start()
+        self._updater = Updater()
+        if self._settings.get("update_check"):
+            self._updater.check_async()
+        self._backup = backup.AutoBackup(self._settings, self._profiles, self._launcher.running_ids)
+        self._backup.start()
+        self._backup_state = {"busy": False, "message": ""}
+        self._localapi: Optional[LocalApiServer] = None
+        self._restart_localapi()
+        try:
+            scripts.ensure_example()
+        except OSError:
+            pass
 
     # ------------------------------------------------------------ callbacks
     def _on_status(self, pid: str, st: str) -> None:
         self._status[pid] = st
+
+    def _on_ip(self, pid: str, ip: str, country: str) -> None:
+        with self._lock:
+            p = self._profiles.get(pid)
+            if p and (p.last_ip, p.last_country) != (ip, country):
+                p.last_ip, p.last_country = ip, country
+                self._profiles.save(p)
 
     def _on_exit(self, pid: str, tabs: List[str]) -> None:
         with self._lock:
@@ -69,7 +122,31 @@ class Api:
     # ------------------------------------------------------------ app
     def app_info(self) -> Dict[str, Any]:
         return {"version": __version__, "os_choices": OS_CHOICES, "colors": COLORS,
-                "data_dir": str(paths.DATA_DIR), "native": self._window is not None}
+                "data_dir": str(paths.DATA_DIR), "native": self._window is not None,
+                "locked": not self._unlocked}
+
+    def unlock(self, password: str) -> Dict[str, Any]:
+        stored = self._settings.get("password_hash")
+        if not stored or secure.check_password(password or "", stored):
+            self._unlocked = True
+            return _ok()
+        time.sleep(0.8)  # slow down guessing
+        return _err("Неверный пароль")
+
+    def lock_now(self) -> Dict[str, Any]:
+        if not self._settings.get("password_hash"):
+            return _err("Сначала задайте пароль в настройках")
+        self._unlocked = False
+        return _ok()
+
+    def set_password(self, old: str, new: str) -> Dict[str, Any]:
+        stored = self._settings.get("password_hash")
+        if stored and not secure.check_password(old or "", stored):
+            return _err("Текущий пароль неверный")
+        if new and len(new) < 4:
+            return _err("Пароль слишком короткий: минимум 4 символа")
+        self._settings.set("password_hash", secure.hash_password(new) if new else "")
+        return _ok(enabled=bool(new))
 
     def setup_status(self) -> Dict[str, Any]:
         return self._setup.status()
@@ -107,6 +184,18 @@ class Api:
             return None
         return res if isinstance(res, str) else res[0]
 
+    def _dialog_many(self, **kw: Any) -> List[str]:
+        if self._window is None:
+            raise RuntimeError("Доступно только в окне приложения")
+        import webview
+
+        fd = getattr(webview, "FileDialog", None)
+        mode = fd.OPEN if fd else webview.OPEN_DIALOG
+        res = self._window.create_file_dialog(mode, allow_multiple=True, **kw)
+        if not res:
+            return []
+        return [res] if isinstance(res, str) else list(res)
+
     # ------------------------------------------------------------ profiles: queries
     def _profile_json(self, p: Profile) -> Dict[str, Any]:
         d = asdict(p)
@@ -126,11 +215,14 @@ class Api:
 
     def get_state(self) -> Dict[str, Any]:
         """Cheap 1-second poll: everything comes from memory, no disk access."""
+        if not self._unlocked:
+            return {"locked": True, "profiles": {}, "setup": self._setup.status()}
         out = {}
         for p in self._profiles.all():
             j = self._profile_json(p)
             out[p.id] = {k: j[k] for k in STATE_KEYS}
-        return {"profiles": out, "setup": self._setup.status()}
+        return {"profiles": out, "setup": self._setup.status(), "update": self._updater.status(),
+                "backup": dict(self._backup_state)}
 
     def fingerprint(self, pid: str) -> Dict[str, Any]:
         p = self._profiles.get(pid)
@@ -255,6 +347,25 @@ class Api:
         except Exception as exc:  # noqa: BLE001
             return _err(str(exc))
 
+    def pick_import_profiles(self) -> Dict[str, Any]:
+        """Native file dialog: the file is read from disk, nothing big passes through the UI bridge."""
+        try:
+            files = self._dialog_many(file_types=("Профиль (*.zip)", "Все файлы (*.*)"))
+        except Exception as exc:  # noqa: BLE001
+            return _err(str(exc))
+        if not files:
+            return _ok(cancelled=True)
+        done, errors = [], []
+        for f in files:
+            try:
+                done.append(self._profiles.import_zip(Path(f)).name)
+            except KeyError:
+                errors.append(f"{Path(f).name}: это не экспорт профиля")
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{Path(f).name}: {exc}")
+        return {"ok": not errors or bool(done), "names": done, "errors": errors,
+                "error": "; ".join(errors)}
+
     def import_profile_data(self, filename: str, b64: str) -> Dict[str, Any]:
         """Import from a file picked in the page (<input type=file>)."""
         try:
@@ -302,14 +413,18 @@ class Api:
             return _err(str(exc))
 
     # ------------------------------------------------------------ browser
-    def launch(self, ids: List[str]) -> Dict[str, Any]:
+    def launch(self, ids: List[str], script: str = "", urls: Optional[List[str]] = None,
+               headless: bool = False) -> Dict[str, Any]:
         if not self._setup.ready:
             return _err("Браузер ещё готовится: " + self._setup.message)
         addons = extensions.enabled_dirs(self._settings.get("disabled_extensions"))
+        check_first = bool(self._settings.get("check_proxy_before_launch"))
         n = 0
         for pid in ids:
             p = self._profiles.get(pid)
-            if p and self._launcher.launch(p, addons if p.use_extensions else []):
+            if p and self._launcher.launch(p, addons if p.use_extensions else [],
+                                           check_proxy_first=check_first, headless=headless,
+                                           script=script, extra_urls=urls):
                 self._status[pid] = "запуск…"
                 p.launches += 1
                 p.last_launch = datetime.now().isoformat(timespec="seconds")
@@ -330,9 +445,63 @@ class Api:
         return len(self._launcher.running_ids())
 
     def shutdown(self) -> None:
+        if self._localapi:
+            try:
+                self._localapi.stop()
+            except Exception:  # noqa: BLE001
+                pass
         self._launcher.stop_all()
         for s in list(self._launcher.sessions.values()):
             s.join(timeout=6)
+
+    def _command_async(self, pid: str, name: str, /, **kw: Any) -> None:
+        def work():
+            s = self._launcher.session(pid)
+            if not s:
+                return
+            try:
+                s.command(name, timeout=None, **kw)
+            except Exception as exc:  # noqa: BLE001
+                if name != "script":  # script errors are already in the status
+                    self._status[pid] = f"работает · ошибка: {exc}"[:200]
+
+        self._pool.submit(work)
+
+    # ------------------------------------------------------------ scripts & fingerprint check
+    def list_scripts(self) -> List[Dict[str, Any]]:
+        return scripts.list_scripts()
+
+    def open_scripts_dir(self) -> Dict[str, Any]:
+        scripts.ensure_example()
+        return self._open_path(paths.SCRIPTS_DIR)
+
+    def run_script(self, ids: List[str], name: str) -> Dict[str, Any]:
+        """Running profiles run it now; stopped ones are launched and run it after start."""
+        try:
+            scripts._path(name)
+        except Exception as exc:  # noqa: BLE001
+            return _err(str(exc))
+        to_launch = []
+        for pid in ids:
+            if self._launcher.is_running(pid):
+                self._command_async(pid, "script", name=name)
+            else:
+                to_launch.append(pid)
+        if to_launch:
+            res = self.launch(to_launch, script=name)
+            if not res.get("ok"):
+                return res
+        return _ok(count=len(ids))
+
+    def open_check_sites(self, pid: str) -> Dict[str, Any]:
+        urls = [u for u in self._settings.get("check_sites") or [] if u]
+        if not urls:
+            return _err("Список сайтов проверки пуст (Настройки)")
+        if self._launcher.is_running(pid):
+            self._command_async(pid, "open", urls=urls)
+            return _ok(launched=False)
+        res = self.launch([pid], urls=urls)
+        return res if not res.get("ok") else _ok(launched=True)
 
     # ------------------------------------------------------------ proxies
     def test_proxy(self, text: str, default_type: str = "http") -> Dict[str, Any]:
@@ -346,7 +515,7 @@ class Api:
         for pid in ids:
             if p := self._profiles.get(pid):
                 self._status[pid] = "проверка прокси…"
-                threading.Thread(target=self._check_profile, args=(p.id,), daemon=True).start()
+                self._pool.submit(self._check_profile, p.id)
         return _ok()
 
     def _check_profile(self, pid: str) -> None:
@@ -388,7 +557,7 @@ class Api:
             except Exception as exc:  # noqa: BLE001
                 self._status[pid] = f"ошибка смены IP: {exc}"[:160]
 
-        threading.Thread(target=work, daemon=True).start()
+        self._pool.submit(work)
         return _ok()
 
     def list_proxies(self) -> List[Dict[str, Any]]:
@@ -423,7 +592,7 @@ class Api:
         for pid in ids:
             if pid in items:
                 self._proxies.update(pid, status="checking")
-                threading.Thread(target=self._check_saved, args=(items[pid],), daemon=True).start()
+                self._pool.submit(self._check_saved, items[pid])
         return _ok()
 
     def _check_saved(self, it: Dict[str, Any]) -> None:
@@ -452,6 +621,22 @@ class Api:
         except Exception as exc:  # noqa: BLE001
             return _err(str(exc))
 
+    def pick_extensions(self) -> Dict[str, Any]:
+        try:
+            files = self._dialog_many(file_types=("Расширения Firefox (*.xpi;*.zip)", "Все файлы (*.*)"))
+        except Exception as exc:  # noqa: BLE001
+            return _err(str(exc))
+        if not files:
+            return _ok(cancelled=True)
+        done, errors = [], []
+        for f in files:
+            try:
+                extensions.install(Path(f))
+                done.append(Path(f).name)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{Path(f).name}: {exc}")
+        return {"ok": not errors or bool(done), "names": done, "errors": errors, "error": "; ".join(errors)}
+
     def toggle_extension(self, ext_id: str) -> Dict[str, Any]:
         disabled = list(self._settings.get("disabled_extensions"))
         if ext_id in disabled:
@@ -468,5 +653,229 @@ class Api:
     def open_extensions_dir(self) -> Dict[str, Any]:
         return self._open_path(paths.EXTENSIONS_DIR)
 
+    # ------------------------------------------------------------ folders
+    def set_folder(self, ids: List[str], folder: str) -> Dict[str, Any]:
+        folder = str(folder or "").strip()[:60]
+        with self._lock:
+            for pid in ids:
+                if p := self._profiles.get(pid):
+                    p.folder = folder
+                    self._profiles.save(p)
+        return _ok(count=len(ids))
+
+    def rename_folder(self, old: str, new: str) -> Dict[str, Any]:
+        new = str(new or "").strip()[:60]
+        with self._lock:
+            for p in self._profiles.all():
+                if p.folder == old:
+                    p.folder = new
+                    self._profiles.save(p)
+        return _ok()
+
+    # ------------------------------------------------------------ settings
+    def get_settings(self) -> Dict[str, Any]:
+        s = {k: self._settings.get(k) for k in USER_SETTINGS}
+        api = self._localapi
+        return {**s, "api_token": self._settings.get("api_token"),
+                "api_running": bool(api and api.running), "api_error": api.error if api else "",
+                "password_set": bool(self._settings.get("password_hash")),
+                "encryption": secure.AVAILABLE, "last_backup": self._settings.get("last_backup"),
+                "backups": backup.list_backups(), "data_dir": str(paths.DATA_DIR),
+                "scripts_dir": str(paths.SCRIPTS_DIR), "update": self._updater.status()}
+
+    def set_settings(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        clean: Dict[str, Any] = {}
+        for k, v in (data or {}).items():
+            kind = USER_SETTINGS.get(k)
+            if kind is None:
+                continue
+            if kind is list:
+                v = [str(x).strip() for x in (v if isinstance(v, list) else str(v).splitlines()) if str(x).strip()]
+                v = [x if "://" in x else "https://" + x for x in v][:20]
+            elif kind is int:
+                try:
+                    v = int(v)
+                except (TypeError, ValueError):
+                    return _err(f"Неверное число: {k}")
+            else:
+                v = bool(v)
+            clean[k] = v
+        if "api_port" in clean and not 1024 <= clean["api_port"] <= 65535:
+            return _err("Порт API должен быть от 1024 до 65535")
+        if "backup_keep" in clean:
+            clean["backup_keep"] = max(1, min(50, clean["backup_keep"]))
+        api_changed = any(k in clean and clean[k] != self._settings.get(k) for k in ("api_enabled", "api_port"))
+        self._settings.update(**clean)
+        if api_changed:
+            err = self._restart_localapi()
+            if err:
+                return _err(err)
+        return _ok(settings=self.get_settings())
+
+    def regenerate_api_token(self) -> Dict[str, Any]:
+        import uuid
+
+        self._settings.set("api_token", uuid.uuid4().hex)
+        self._restart_localapi()
+        return _ok(token=self._settings.get("api_token"))
+
+    def _restart_localapi(self) -> str:
+        if self._localapi:
+            self._localapi.stop()
+            self._localapi = None
+        if not self._settings.get("api_enabled"):
+            return ""
+        srv = LocalApiServer(self, int(self._settings.get("api_port")), self._settings.get("api_token"))
+        try:
+            srv.start()
+        except RuntimeError as exc:
+            return str(exc)
+        self._localapi = srv
+        return ""
+
+    # ------------------------------------------------------------ backups
+    def backup_now(self) -> Dict[str, Any]:
+        if self._backup_state["busy"]:
+            return _err("Бэкап уже создаётся")
+        self._backup_state.update(busy=True, message="Создаю бэкап…")
+
+        def work():
+            try:
+                r = self._backup.backup_now()
+                self._backup_state["message"] = f"Бэкап создан: {r['name']} ({r['size'] / 1048576:.1f} МБ)"
+            except Exception as exc:  # noqa: BLE001
+                traceback.print_exc()
+                self._backup_state["message"] = f"Ошибка бэкапа: {exc}"[:200]
+            finally:
+                self._backup_state["busy"] = False
+
+        threading.Thread(target=work, daemon=True, name="backup").start()
+        return _ok()
+
+    def list_backups(self) -> List[Dict[str, Any]]:
+        return backup.list_backups()
+
+    def restore_backup(self, name: str) -> Dict[str, Any]:
+        try:
+            r = backup.restore_backup(name, self._profiles, self._proxies, self._launcher.is_running)
+            return _ok(**r)
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            return _err(str(exc))
+
+    def delete_backup(self, name: str) -> Dict[str, Any]:
+        try:
+            backup.delete_backup(name)
+            return _ok()
+        except Exception as exc:  # noqa: BLE001
+            return _err(str(exc))
+
+    def open_backups_dir(self) -> Dict[str, Any]:
+        return self._open_path(paths.BACKUPS_DIR)
+
+    # ------------------------------------------------------------ logs
+    def read_log(self, max_lines: int = 400) -> Dict[str, Any]:
+        f = paths.LOG_FILE
+        if not f.exists():
+            return _ok(text="", path=str(f))
+        with open(f, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - 256 * 1024))
+            text = fh.read().decode("utf-8", errors="replace")
+        lines = text.splitlines()[-int(max_lines):]
+        return _ok(text="\n".join(lines), path=str(f), size=size)
+
+    def clear_log(self) -> Dict[str, Any]:
+        try:
+            with open(paths.LOG_FILE, "w", encoding="utf-8"):
+                pass
+            return _ok()
+        except OSError as exc:
+            return _err(str(exc))
+
+    # ------------------------------------------------------------ updates
+    def check_updates(self) -> Dict[str, Any]:
+        return _ok(update=self._updater.check())
+
+    def install_update(self) -> Dict[str, Any]:
+        try:
+            self._updater.download_and_run(self._quit_for_update)
+            return _ok()
+        except Exception as exc:  # noqa: BLE001
+            return _err(str(exc))
+
+    def open_url(self, url: str) -> Dict[str, Any]:
+        if not str(url).startswith(("https://", "http://")):
+            return _err("Неверная ссылка")
+        import webbrowser
+
+        webbrowser.open(url)
+        return _ok()
+
+    def _quit_for_update(self) -> None:
+        self._force_quit = True
+        self.shutdown()
+        if self._window is not None:
+            self._window.destroy()
+        else:
+            os._exit(0)
+
+    # ------------------------------------------------------------ helpers for the local REST API
+    def _api_profile(self, pid: str) -> Optional[Dict[str, Any]]:
+        p = self._profiles.get(pid)
+        if not p:
+            return None
+        j = self._profile_json(p)
+        j.pop("proxy", None)
+        j.pop("change_ip_url", None)
+        return j
+
+    def _api_profiles(self) -> List[Dict[str, Any]]:
+        return [self._api_profile(p.id) for p in self._profiles.all()]
+
+    def _api_status(self) -> Dict[str, Any]:
+        return {"version": __version__, "browser": self._setup.status(),
+                "running": self._launcher.running_ids(), "profiles": len(self._profiles.all())}
+
+    def _api_start(self, pid: str, headless: bool, script: str, urls: List[str], wait: bool) -> Dict[str, Any]:
+        if script:
+            try:
+                scripts._path(script)
+            except Exception as exc:  # noqa: BLE001
+                return _err(str(exc))
+        if self._launcher.is_running(pid):
+            return _err("Профиль уже запущен")
+        res = self.launch([pid], script=script, urls=list(urls), headless=headless)
+        if not res.get("ok") or not res.get("count"):
+            return res if not res.get("ok") else _err("Не удалось запустить")
+        s = self._launcher.session(pid)
+        if wait and s:
+            s.ready.wait(180)
+            if s.error or not s.is_alive():
+                return _err(s.error or self._status.get(pid, "Профиль закрылся"))
+        return _ok(profile=self._api_profile(pid))
+
+    def _api_command(self, pid: str, name: str, /, timeout: Optional[float] = 120, **kw: Any) -> Dict[str, Any]:
+        s = self._launcher.session(pid)
+        if not s:
+            return _err("Профиль не запущен")
+        if not s.ready.wait(180):
+            return _err("Профиль ещё запускается")
+        try:
+            return _ok(result=s.command(name, timeout=timeout, **kw))
+        except Exception as exc:  # noqa: BLE001
+            return _err(f"{type(exc).__name__}: {exc}")
+
+    def _api_cookies(self, pid: str) -> Dict[str, Any]:
+        if self._launcher.is_running(pid):
+            return self._api_command(pid, "cookies")
+        p = self._profiles.get(pid)
+        return _ok(result=cookies.export_cookies(p.browser_dir))
+
+
+for _name, _fn in list(vars(Api).items()):
+    if callable(_fn) and not _name.startswith("_") and _name not in UNLOCKED_METHODS:
+        setattr(Api, _name, _guard(_fn))
 
 __all__ = ["Api", "profile_from_dict"]

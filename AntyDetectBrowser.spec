@@ -5,6 +5,11 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [("app/web", "app/web"), ("assets/icon.ico", "assets")]
 binaries, hiddenimports = [], ["app.api", "socks", "maxminddb"]
+# stdlib modules that user automation scripts (<data>/scripts/*.py) commonly import
+hiddenimports += ["csv", "random", "string", "secrets", "statistics", "itertools", "collections",
+                  "datetime", "zoneinfo", "calendar", "uuid", "hashlib", "base64", "urllib.request",
+                  "urllib.parse", "http.cookies", "sqlite3", "logging", "logging.handlers",
+                  "concurrent.futures", "asyncio", "textwrap", "pprint", "decimal", "fractions"]
 # packages that ship data files / load modules dynamically
 for pkg in ("camoufox", "playwright", "fpgen", "language_tags", "webview", "ua_parser", "screeninfo"):
     d, b, h = collect_all(pkg)

@@ -91,9 +91,9 @@ def _port(p: str) -> int:
 IP_URLS = ("https://api.ipify.org", "https://checkip.amazonaws.com", "https://icanhazip.com")
 
 
-def exit_ip(proxy: Optional[ProxyInfo], timeout: float = 12) -> str:
+def exit_ip(proxy: Optional[ProxyInfo], timeout: float = 12, attempts: int = len(IP_URLS)) -> str:
     last = None
-    for url in IP_URLS:
+    for url in IP_URLS[:attempts]:
         try:
             r = requests.get(url, proxies=proxy.for_requests() if proxy else None, timeout=timeout)
             r.raise_for_status()
@@ -105,11 +105,14 @@ def exit_ip(proxy: Optional[ProxyInfo], timeout: float = 12) -> str:
     raise ConnectionError(f"Прокси не отвечает: {last}")
 
 
-def check_proxy(proxy: Optional[ProxyInfo]) -> Tuple[str, str, str]:
+def check_proxy(proxy: Optional[ProxyInfo], timeout: float = 12) -> Tuple[str, str, str]:
     """Returns (ip, country_code, timezone). Geo is looked up in the local GeoIP DB."""
-    ip = exit_ip(proxy)
+    ip = exit_ip(proxy, timeout, attempts=2 if timeout < 12 else len(IP_URLS))
     country, tz = "", ""
     try:
+        from .setup import import_camoufox
+
+        import_camoufox()
         from camoufox.geolocation import get_geolocation
 
         geo = get_geolocation(ip)

@@ -30,7 +30,8 @@ def selftest() -> int:
     import importlib
 
     for mod in ("webview", "camoufox.sync_api", "camoufox.fingerprints", "playwright.sync_api",
-                "maxminddb", "socks", "app.api"):
+                "maxminddb", "socks", "app.api", "app.localapi", "app.backup", "app.updater",
+                "app.scripts", "app.secure"):
         importlib.import_module(mod)
     from playwright._impl._driver import compute_driver_executable
 
@@ -69,6 +70,8 @@ def main() -> None:
     api._window = window  # private: pywebview walks public js_api attributes
 
     def on_closing():
+        if api._force_quit:  # quitting to install an update: already shut down
+            return True
         n = api.running_count()
         if n and sys.platform == "win32":
             import ctypes  # native dialog: safe to call from the closing handler

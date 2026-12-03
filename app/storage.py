@@ -13,11 +13,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import paths
+from . import paths, secure
 
 OS_CHOICES = ["windows", "macos", "linux"]
 COLORS = ["", "#6b7bff", "#2fcf7a", "#ffb547", "#ff5d6c", "#b06cff", "#40beff", "#ff7ac6"]
 # Firefox cache folders: not worth exporting
+SECRET_FIELDS = ("proxy", "change_ip_url")   # encrypted on disk (see secure.py)
 _SKIP_EXPORT = {"cache2", "startupCache", "thumbnails", "crashes", "minidumps", "shader-cache",
                 "safebrowsing", "datareporting", "saved-telemetry-pings"}
 
@@ -45,6 +46,7 @@ class Profile:
     start_url: str = ""
     notes: str = ""
     tags: List[str] = field(default_factory=list)
+    folder: str = ""
     color: str = ""
     pinned: bool = False
     locale: str = ""             # empty = from the proxy IP
@@ -85,6 +87,9 @@ class Profile:
         return json.loads(self.fingerprint_path.read_text(encoding="utf-8"))
 
     def regenerate_fingerprint(self) -> None:
+        from .setup import import_camoufox
+
+        import_camoufox()
         from camoufox.fingerprints import generate_fingerprint
 
         _write_json(self.fingerprint_path, generate_fingerprint(os=self.os), indent=None)
@@ -115,6 +120,26 @@ def profile_from_dict(data: Dict[str, Any]) -> Profile:
     return Profile(**{k: v for k, v in data.items() if k in _FIELDS})
 
 
+def _to_disk(profile: Profile) -> Dict[str, Any]:
+    d = asdict(profile)
+    for k in SECRET_FIELDS:
+        d[k] = secure.protect(d[k])
+    return d
+
+
+def read_profile_json(path: Path) -> Profile:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for k in SECRET_FIELDS:
+        if isinstance(data.get(k), str):
+            data[k] = secure.unprotect(data[k])
+    return profile_from_dict(data)
+
+
+def skip_in_archive(rel: Path) -> bool:
+    """Caches and lock files are not worth exporting or backing up."""
+    return any(part in _SKIP_EXPORT for part in rel.parts) or rel.name in ("parent.lock", "lock", ".parentlock")
+
+
 class ProfileStore:
     """All profiles are read once and kept in memory; every change is written through."""
 
@@ -124,11 +149,26 @@ class ProfileStore:
         self._lock = threading.RLock()
         self._cache: Dict[str, Profile] = {}
         for p in sorted(self.root.glob("*/profile.json")):
-            try:
-                pr = profile_from_dict(json.loads(p.read_text(encoding="utf-8")))
-                self._cache[pr.id] = pr
-            except Exception:  # noqa: BLE001  (skip a broken profile)
-                continue
+            self.load(p.parent.name)
+
+    def load(self, pid: str) -> Optional[Profile]:
+        """(Re)read one profile from disk, e.g. after restoring it from a backup."""
+        path = self.root / pid / "profile.json"
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            pr = read_profile_json(path)
+        except Exception:  # noqa: BLE001  (skip a broken profile)
+            return None
+        pr.id = pid
+        with self._lock:
+            self._cache[pid] = pr
+        if secure.AVAILABLE and any(raw.get(k) and not str(raw[k]).startswith(secure.PREFIX)
+                                    for k in SECRET_FIELDS):
+            self.save(pr)  # saved by an older version: encrypt the proxy now
+        return pr
+
+    def folders(self) -> List[str]:
+        return sorted({p.folder for p in self.all() if p.folder}, key=str.lower)
 
     def all(self) -> List[Profile]:
         with self._lock:
@@ -140,7 +180,7 @@ class ProfileStore:
     def save(self, profile: Profile) -> None:
         with self._lock:
             self._cache[profile.id] = profile
-            _write_json(profile.dir / "profile.json", asdict(profile))
+            _write_json(profile.dir / "profile.json", _to_disk(profile))
 
     def create(self, profile: Profile) -> Profile:
         profile.regenerate_fingerprint()
@@ -163,17 +203,23 @@ class ProfileStore:
     # ---- whole-profile transfer ----
     def export_zip(self, profile: Profile, dest: Path) -> None:
         with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            # plain text on purpose: the file is meant to be opened on another PC
+            z.writestr("profile.json", json.dumps(asdict(profile), ensure_ascii=False, indent=2))
             for f in profile.dir.rglob("*"):
                 rel = f.relative_to(profile.dir)
-                if f.is_dir() or any(part in _SKIP_EXPORT for part in rel.parts):
+                if f.is_dir() or skip_in_archive(rel) or rel.as_posix() == "profile.json":
                     continue
-                if f.name in ("parent.lock", "lock", ".parentlock"):
+                try:
+                    z.write(f, rel.as_posix())
+                except OSError:  # file locked by a running browser
                     continue
-                z.write(f, rel.as_posix())
 
     def import_zip(self, src: Path) -> Profile:
         with zipfile.ZipFile(src) as z:
             meta = json.loads(z.read("profile.json").decode("utf-8"))
+            for k in SECRET_FIELDS:
+                if isinstance(meta.get(k), str):
+                    meta[k] = secure.unprotect(meta[k])
             pr = profile_from_dict(meta)
             pr.id = uuid.uuid4().hex[:12]
             if self.get(meta.get("id", "")):
@@ -198,6 +244,11 @@ class ProxyStore:
         self._lock = threading.RLock()
         try:
             self._items: List[Dict[str, Any]] = json.loads(self.path.read_text(encoding="utf-8"))
+            for it in self._items:
+                it["url"] = secure.unprotect(it.get("url", ""))
+            self._items = [it for it in self._items if it["url"]]
+            if secure.AVAILABLE and "dpapi:" not in self.path.read_text(encoding="utf-8") and self._items:
+                self._flush()  # saved by an older version: encrypt now
         except Exception:  # noqa: BLE001
             self._items = []
 
@@ -206,7 +257,7 @@ class ProxyStore:
             return [dict(it) for it in self._items]
 
     def _flush(self) -> None:
-        _write_json(self.path, self._items)
+        _write_json(self.path, [{**it, "url": secure.protect(it["url"])} for it in self._items])
 
     def add(self, url: str, name: str = "") -> Dict[str, Any]:
         with self._lock:
@@ -234,18 +285,41 @@ class ProxyStore:
 
 # ----------------------------------------------------------------- settings
 class Settings:
-    DEFAULTS: Dict[str, Any] = {"disabled_extensions": []}
+    DEFAULTS: Dict[str, Any] = {
+        "disabled_extensions": [],
+        "check_proxy_before_launch": True,
+        "api_enabled": False,
+        "api_port": 35555,
+        "api_token": "",
+        "backup_enabled": True,
+        "backup_keep": 5,
+        "backup_with_browser_data": True,
+        "last_backup": "",
+        "password_hash": "",
+        "update_check": True,
+        "skipped_version": "",
+        "check_sites": ["https://browserleaks.com/ip", "https://abrahamjuliot.github.io/creepjs/",
+                        "https://pixelscan.net/"],
+    }
 
     def __init__(self, path: Optional[Path] = None):
         self.path = path or paths.SETTINGS_FILE
+        self._lock = threading.RLock()
         try:
             self.data = {**self.DEFAULTS, **json.loads(self.path.read_text(encoding="utf-8"))}
         except Exception:  # noqa: BLE001
             self.data = dict(self.DEFAULTS)
+        if not self.data.get("api_token"):
+            self.set("api_token", uuid.uuid4().hex)
 
     def get(self, key: str) -> Any:
-        return self.data.get(key, self.DEFAULTS.get(key))
+        with self._lock:
+            return self.data.get(key, self.DEFAULTS.get(key))
 
     def set(self, key: str, value: Any) -> None:
-        self.data[key] = value
-        _write_json(self.path, self.data)
+        self.update(**{key: value})
+
+    def update(self, **values: Any) -> None:
+        with self._lock:
+            self.data.update(values)
+            _write_json(self.path, self.data)

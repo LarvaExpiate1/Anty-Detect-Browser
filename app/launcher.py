@@ -2,15 +2,19 @@
 from __future__ import annotations
 
 import json
+import queue
 import threading
 import traceback
-from typing import Callable, Dict, List, Optional
+from concurrent.futures import Future
+from dataclasses import asdict
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .proxy import ProxyInfo, Socks5Bridge, parse_proxy
-from .storage import Profile
+from .proxy import ProxyInfo, Socks5Bridge, check_proxy, parse_proxy
+from .storage import SECRET_FIELDS, Profile
 
 StatusCallback = Callable[[str, str], None]        # (profile_id, status text)
 ExitCallback = Callable[[str, List[str]], None]     # (profile_id, open tab urls)
+IpCallback = Callable[[str, str, str], None]        # (profile_id, exit ip, country)
 
 ECONOMY_PREFS = {
     "dom.ipc.processCount": 2,
@@ -25,18 +29,20 @@ _IGNORED_URLS = ("about:", "chrome:", "moz-extension:", "")
 
 
 def build_options(profile: Profile, proxy: Optional[ProxyInfo], bridge_port: int = 0,
-                  addons: Optional[List[str]] = None) -> Dict:
+                  addons: Optional[List[str]] = None, headless: bool = False,
+                  exit_ip: str = "") -> Dict:
     opts: Dict = dict(
         persistent_context=True,
         user_data_dir=str(profile.browser_dir),
-        headless=False,
+        headless=headless,
         os=profile.os,
         fingerprint=profile.load_fingerprint(),   # same fingerprint on every launch
         i_know_what_im_doing=True,
         block_webrtc=profile.block_webrtc,
         block_images=profile.block_images,
         enable_cache=not profile.economy,
-        geoip=profile.geoip,
+        # the exit IP is already known from the pre-launch check: saves Camoufox a second lookup
+        geoip=(exit_ip or True) if profile.geoip else False,
     )
     if profile.economy:
         opts["firefox_user_prefs"] = dict(ECONOMY_PREFS)
@@ -63,18 +69,95 @@ def startup_urls(profile: Profile) -> List[str]:
 
 class BrowserSession(threading.Thread):
     def __init__(self, profile: Profile, on_status: StatusCallback, on_exit: ExitCallback,
-                 addons: Optional[List[str]] = None):
+                 addons: Optional[List[str]] = None, *, check_proxy_first: bool = True,
+                 on_ip: Optional[IpCallback] = None, headless: bool = False,
+                 script: str = "", extra_urls: Optional[List[str]] = None):
         super().__init__(daemon=True, name=f"profile-{profile.id}")
         self.profile = profile
         self.on_status = on_status
         self.on_exit = on_exit
+        self.on_ip = on_ip
         self.addons = addons or []
+        self.check_proxy_first = check_proxy_first
+        self.headless = headless
+        self.script = script
+        self.extra_urls = list(extra_urls or [])
         self._stop = threading.Event()
+        self._commands: "queue.Queue[Tuple[str, Dict[str, Any], Future]]" = queue.Queue()
+        self.ready = threading.Event()        # set once the browser window is up
         self.error: Optional[str] = None
         self.tabs: List[str] = []
 
     def stop(self) -> None:
         self._stop.set()
+
+    # ---- commands from other threads (UI, local API): run in this thread, Playwright is not thread-safe
+    def command(self, cmd: str, /, timeout: Optional[float] = 60, **kwargs: Any) -> Any:
+        if not self.is_alive():
+            raise RuntimeError("Профиль не запущен")
+        fut: Future = Future()
+        self._commands.put((cmd, kwargs, fut))
+        return fut.result(timeout=timeout)
+
+    def _do(self, ctx, name: str, kw: Dict[str, Any]) -> Any:
+        if name == "open":
+            for url in kw.get("urls") or []:
+                page = ctx.new_page()
+                try:
+                    page.goto(url, timeout=45000, wait_until="commit")
+                except Exception:  # noqa: BLE001
+                    pass
+            return {"tabs": len(ctx.pages)}
+        if name == "tabs":
+            return [{"url": p.url, "title": _title(p)} for p in ctx.pages]
+        if name == "cookies":
+            return ctx.cookies()
+        if name == "script":
+            return self._run_script(ctx, kw["name"])
+        raise ValueError(f"Неизвестная команда: {name}")
+
+    def _drain(self, ctx) -> None:
+        while True:
+            try:
+                name, kw, fut = self._commands.get_nowait()
+            except queue.Empty:
+                return
+            if not fut.set_running_or_notify_cancel():
+                continue
+            try:
+                fut.set_result(self._do(ctx, name, kw))
+            except Exception as exc:  # noqa: BLE001
+                fut.set_exception(exc)
+
+    def _run_script(self, ctx, name: str) -> Any:
+        from . import scripts
+
+        pid = self.profile.id
+        self.on_status(pid, f"работает · скрипт {name}…")
+        info = {k: v for k, v in asdict(self.profile).items() if k not in SECRET_FIELDS}
+        page = ctx.pages[-1] if ctx.pages else ctx.new_page()
+
+        def log(text: Any) -> None:
+            print(f"[{self.profile.name}] {name}: {text}")
+            self.on_status(pid, f"работает · {name}: {text}"[:200])
+
+        try:
+            result = scripts.run_script(name, page, ctx, info, log)
+            self.on_status(pid, f"работает · скрипт {name} выполнен")
+            return result
+        except Exception as exc:
+            traceback.print_exc()
+            self.on_status(pid, f"работает · ошибка скрипта {name}: {exc}"[:200])
+            raise
+
+    def _fail_pending(self) -> None:
+        while True:
+            try:
+                _, _, fut = self._commands.get_nowait()
+            except queue.Empty:
+                return
+            if fut.set_running_or_notify_cancel():
+                fut.set_exception(RuntimeError("Профиль остановлен"))
 
     def _apply_cookies(self, ctx) -> None:
         f = self.profile.cookies_import_path
@@ -96,7 +179,24 @@ class BrowserSession(threading.Thread):
         except Exception:  # noqa: BLE001
             traceback.print_exc()
 
+    def _check_proxy(self, proxy: Optional[ProxyInfo]) -> str:
+        """Fail fast on a dead proxy instead of opening a browser that loads nothing."""
+        if not proxy or not self.check_proxy_first:
+            return ""
+        self.on_status(self.profile.id, "проверка прокси…")
+        try:
+            ip, cc, _tz = check_proxy(proxy, timeout=10)
+        except Exception as exc:  # noqa: BLE001
+            raise ConnectionError(f"прокси не отвечает ({str(exc).splitlines()[0][:150]})") from None
+        if self.on_ip:
+            self.on_ip(self.profile.id, ip, cc)
+        self.on_status(self.profile.id, "запуск…")
+        return ip
+
     def run(self) -> None:
+        from .setup import import_camoufox
+
+        import_camoufox()
         from camoufox.sync_api import Camoufox
         from playwright.sync_api import TimeoutError as PWTimeout
 
@@ -104,16 +204,19 @@ class BrowserSession(threading.Thread):
         try:
             self.on_status(self.profile.id, "запуск…")
             proxy = parse_proxy(self.profile.proxy)
+            ip = self._check_proxy(proxy)
+            if self._stop.is_set():
+                return
             port = 0
             if proxy and proxy.scheme == "socks5" and proxy.has_auth:
                 bridge = Socks5Bridge(proxy)
                 port = bridge.start()
-            opts = build_options(self.profile, proxy, port, self.addons)
+            opts = build_options(self.profile, proxy, port, self.addons, self.headless, ip)
             with Camoufox(**opts) as ctx:
                 closed = threading.Event()
                 ctx.on("close", lambda *_: closed.set())
                 self._apply_cookies(ctx)
-                urls = startup_urls(self.profile)
+                urls = startup_urls(self.profile) + self.extra_urls
                 first = ctx.pages[0] if ctx.pages else ctx.new_page()
                 for i, url in enumerate(urls):
                     page = first if i == 0 else ctx.new_page()
@@ -122,23 +225,35 @@ class BrowserSession(threading.Thread):
                     except Exception:  # noqa: BLE001  (keep the window open)
                         pass
                 self.on_status(self.profile.id, "работает")
+                self.ready.set()
+                if self.script:
+                    try:
+                        self._run_script(ctx, self.script)
+                    except Exception:  # noqa: BLE001  already reported in the status
+                        pass
                 tick = 0
                 while not closed.is_set() and not self._stop.is_set():
+                    self._drain(ctx)
                     try:
-                        ctx.wait_for_event("close", timeout=700)
+                        ctx.wait_for_event("close", timeout=400)
                         break
                     except PWTimeout:
                         pass
                     tick += 1
-                    urls_now = [p.url for p in ctx.pages if not p.url.startswith(_IGNORED_URLS)]
-                    if urls_now:
-                        self.tabs = urls_now
-                    if tick % 3 == 0:
+                    if tick % 2 == 0:
+                        urls_now = [p.url for p in ctx.pages if not p.url.startswith(_IGNORED_URLS)]
+                        if urls_now:
+                            self.tabs = urls_now
+                    if tick % 5 == 0:
                         self._apply_cookies(ctx)
         except Exception as exc:  # noqa: BLE001
             self.error = f"{type(exc).__name__}: {exc}".splitlines()[0][:300]
+            if isinstance(exc, ConnectionError):
+                self.error = str(exc)[:300]
             traceback.print_exc()
         finally:
+            self.ready.set()
+            self._fail_pending()
             if bridge:
                 bridge.stop()
             try:
@@ -148,30 +263,44 @@ class BrowserSession(threading.Thread):
             self.on_status(self.profile.id, f"ошибка: {self.error}" if self.error else "остановлен")
 
 
+def _title(page) -> str:
+    try:
+        return page.title()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 class Launcher:
-    def __init__(self, on_status: StatusCallback, on_exit: ExitCallback):
+    def __init__(self, on_status: StatusCallback, on_exit: ExitCallback, on_ip: Optional[IpCallback] = None):
         self.on_status = on_status
         self.on_exit = on_exit
+        self.on_ip = on_ip
         self.sessions: Dict[str, BrowserSession] = {}
+        self._lock = threading.Lock()
 
     def is_running(self, pid: str) -> bool:
         s = self.sessions.get(pid)
         return bool(s and s.is_alive())
 
-    def launch(self, profile: Profile, addons: Optional[List[str]] = None) -> bool:
-        if self.is_running(profile.id):
-            return False
-        s = BrowserSession(profile, self.on_status, self.on_exit, addons)
-        self.sessions[profile.id] = s
-        s.start()
-        return True
+    def session(self, pid: str) -> Optional[BrowserSession]:
+        s = self.sessions.get(pid)
+        return s if s and s.is_alive() else None
+
+    def launch(self, profile: Profile, addons: Optional[List[str]] = None, **kw: Any) -> bool:
+        with self._lock:
+            if self.is_running(profile.id):
+                return False
+            s = BrowserSession(profile, self.on_status, self.on_exit, addons, on_ip=self.on_ip, **kw)
+            self.sessions[profile.id] = s
+            s.start()
+            return True
 
     def stop(self, pid: str) -> None:
         if s := self.sessions.get(pid):
             s.stop()
 
     def stop_all(self) -> None:
-        for s in self.sessions.values():
+        for s in list(self.sessions.values()):
             s.stop()
 
     def running_ids(self) -> List[str]:

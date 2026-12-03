@@ -9,3 +9,6 @@ settings.json
 extensions/
 app.log
 webview/
+backups/
+scripts/
+updates/

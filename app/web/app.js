@@ -28,6 +28,11 @@ const ICONS = {
   key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>',
   windows: '<path d="M3 5.5 10.5 4.5v7H3zM12 4.3 21 3v8.5h-9zM3 12.5h7.5v7L3 18.5zM12 12.5h9V21l-9-1.3z" fill="currentColor" stroke="none"/>',
   apple: '<path d="M16.4 12.6c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 0-1.9-.9-3.2-.8-1.6 0-3.1 1-4 2.4-1.7 3-.4 7.4 1.2 9.8.8 1.2 1.8 2.5 3 2.4 1.2 0 1.7-.8 3.1-.8 1.5 0 1.9.8 3.2.8 1.3 0 2.1-1.2 2.9-2.4.9-1.4 1.3-2.7 1.3-2.8 0 0-2.4-1-2.4-3.9zM14 5.5c.7-.8 1.1-1.9 1-3-1 0-2.1.6-2.8 1.4-.6.7-1.2 1.8-1 2.9 1 .1 2.1-.5 2.8-1.3z" fill="currentColor" stroke="none"/>',
+  settings: '<path d="M12.2 2h-.4a2 2 0 0 0-2 2v.2a2 2 0 0 1-1 1.7l-.4.3a2 2 0 0 1-2 0l-.2-.1a2 2 0 0 0-2.7.7l-.2.4a2 2 0 0 0 .7 2.7l.2.1a2 2 0 0 1 1 1.7v.6a2 2 0 0 1-1 1.7l-.2.1a2 2 0 0 0-.7 2.7l.2.4a2 2 0 0 0 2.7.7l.2-.1a2 2 0 0 1 2 0l.4.3a2 2 0 0 1 1 1.7v.2a2 2 0 0 0 2 2h.4a2 2 0 0 0 2-2v-.2a2 2 0 0 1 1-1.7l.4-.3a2 2 0 0 1 2 0l.2.1a2 2 0 0 0 2.7-.7l.2-.4a2 2 0 0 0-.7-2.7l-.2-.1a2 2 0 0 1-1-1.7v-.6a2 2 0 0 1 1-1.7l.2-.1a2 2 0 0 0 .7-2.7l-.2-.4a2 2 0 0 0-2.7-.7l-.2.1a2 2 0 0 1-2 0l-.4-.3a2 2 0 0 1-1-1.7V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  code: '<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>',
+  file: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5z"/><path d="M14 2v6h6"/><path d="M16 13H8M16 17H8M10 9H8"/>',
+  scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/>',
+  terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
   linux: '<path d="M12 2c-2.2 0-3.6 1.8-3.6 4.4 0 1.5.3 2.3-.6 3.7C6.6 12 5 14 5 16.5c0 .9.2 1.6.5 2.2-.6.3-1.5.6-1.5 1.4 0 1.2 2.4 1.4 3.6 1.9 1 .4 2 0 2.6-.6h3.6c.6.6 1.6 1 2.6.6 1.2-.5 3.6-.7 3.6-1.9 0-.8-.9-1.1-1.5-1.4.3-.6.5-1.3.5-2.2 0-2.5-1.6-4.5-2.8-6.4-.9-1.4-.6-2.2-.6-3.7C15.6 3.8 14.2 2 12 2z" fill="currentColor" stroke="none"/>',
 };
 const icon = (n) => `<span class="ico">${ICONS[n] ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n]}</svg>` : ""}</span>`;
@@ -98,6 +103,12 @@ const S = {
   extensions: [],
   setupReady: false,
   cookiesFor: [],
+  folder: null,          // null = all profiles, "" = without folder, "name" = folder
+  native: false,
+  settings: null,
+  updateHidden: false,
+  lastBackupMsg: "",
+  locked: false,
 };
 
 /* ---------------------------------------------------------------- navigation */
@@ -107,9 +118,12 @@ function showPage(page) {
   $("#page-profiles").hidden = page !== "profiles";
   $("#page-proxies").hidden = page !== "proxies";
   $("#page-extensions").hidden = page !== "extensions";
+  $("#page-settings").hidden = page !== "settings";
   closeMenu();
   if (page === "proxies") loadProxies();
   if (page === "extensions") loadExtensions();
+  if (page === "settings") loadSettings();
+  if (page !== "profiles") { S.folder = null; renderFolders(); }
   renderBulk();
 }
 
@@ -123,12 +137,13 @@ async function loadProfiles() {
 function filteredProfiles() {
   const q = S.search.trim().toLowerCase();
   return S.profiles.filter((p) => {
+    if (S.folder !== null && (p.folder || "") !== S.folder) return false;
     if (S.filter === "running" && !p.running) return false;
     if (S.filter === "noproxy" && p.proxy) return false;
     if (S.filter === "error" && p.state !== "error") return false;
     if (S.filter.startsWith("tag:") && !p.tags.includes(S.filter.slice(4))) return false;
     if (!q) return true;
-    const hay = [p.name, p.notes, p.proxy_info?.host, p.last_ip, p.last_country, ...p.tags].join(" ").toLowerCase();
+    const hay = [p.name, p.notes, p.folder, p.proxy_info?.host, p.last_ip, p.last_country, ...p.tags].join(" ").toLowerCase();
     return hay.includes(q);
   }).sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
@@ -170,7 +185,21 @@ function proxyCell(p) {
   return `<div class="proxy-cell"><div class="proxy-line"><span class="scheme ${esc(x.scheme)}">${esc(x.scheme)}</span>${esc(x.host)}:${x.port}${x.auth ? `<span title="С авторизацией">${icon("key").replace('class="ico"', 'class="ico key"')}</span>` : ""}</div>${sub}</div>`;
 }
 
+function renderFolders() {
+  const names = [...new Set(S.profiles.map((p) => p.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"));
+  if (S.folder && !names.includes(S.folder)) S.folder = null;
+  $("#folder-list").innerHTML = names.map((n) => `<option value="${esc(n)}">`).join("");
+  const box = $("#folders");
+  if (!names.length) { box.innerHTML = ""; return; }
+  const none = S.profiles.filter((p) => !p.folder).length;
+  const item = (key, label, n, editable) => `<a class="folder-item ${S.folder === key && S.page === "profiles" ? "active" : ""}" data-folder="${esc(key)}">
+      ${icon("folder")}<span class="fname">${esc(label)}</span>${editable ? `<button class="fedit" data-frename title="Переименовать">${icon("edit")}</button>` : ""}<span class="nav-count">${n}</span></a>`;
+  box.innerHTML = names.map((n) => item(n, n, S.profiles.filter((p) => p.folder === n).length, true)).join("")
+    + (none ? item("", "Без папки", none, false) : "");
+}
+
 function renderProfiles() {
+  renderFolders();
   renderFilters();
   const list = filteredProfiles();
   $("#cnt-profiles").textContent = S.profiles.length;
@@ -210,7 +239,14 @@ async function pollState() {
   if (!api) return;
   try {
     const res = await api.get_state();
+    if (res.locked) { if (!S.locked) showLock(true); return; }
     renderSetup(res.setup);
+    renderUpdate(res.update);
+    if (res.backup?.message && res.backup.message !== S.lastBackupMsg) {
+      S.lastBackupMsg = res.backup.message;
+      if (!res.backup.busy) { toast(res.backup.message, res.backup.message.startsWith("Ошибка") ? "err" : "ok"); if (S.page === "settings") loadSettings(); }
+    }
+    if (S.page === "settings") { $("#backup-state").textContent = res.backup?.busy ? res.backup.message : ""; $("#backup-now").disabled = !!res.backup?.busy; }
     const st = res.profiles;
     let changed = Object.keys(st).length !== S.profiles.length;
     for (const p of S.profiles) {
@@ -251,6 +287,9 @@ function openMenu(btn, id) {
     <button data-m="edit">${icon("edit")}Изменить</button>
     <button data-m="clone">${icon("copy")}Клонировать</button>
     <button data-m="check">${icon("activity")}Проверить прокси</button>
+    <button data-m="checkfp">${icon("scan")}Проверить отпечаток</button>
+    <button data-m="script">${icon("terminal")}Запустить скрипт…</button>
+    <button data-m="folder_move">${icon("folder")}В папку…</button>
     ${p.change_ip_url ? `<button data-m="changeip">${icon("shuffle")}Сменить IP</button>` : ""}
     <button data-m="cookies">${icon("cookie")}Cookies: импорт / экспорт</button>
     <button data-m="regen">${icon("refresh")}Новый отпечаток</button>
@@ -263,7 +302,8 @@ function openMenu(btn, id) {
   m.hidden = false;
   const r = btn.getBoundingClientRect(), mh = m.offsetHeight, mw = m.offsetWidth;
   m.style.left = `${Math.max(8, r.right - mw)}px`;
-  m.style.top = `${r.bottom + 6 + mh > innerHeight ? r.top - mh - 6 : r.bottom + 6}px`;
+  const below = r.bottom + 6, above = r.top - mh - 6;
+  m.style.top = `${below + mh <= innerHeight - 8 ? below : above >= 8 ? above : Math.max(8, innerHeight - mh - 8)}px`;
 }
 function closeMenu() { $("#row-menu").hidden = true; menuFor = null; }
 
@@ -280,6 +320,21 @@ async function menuAction(action, ids) {
     case "stop": await call("stop", ids); break;
     case "clone": await call("clone_profiles", ids); toast(ids.length > 1 ? "Профили клонированы" : "Профиль клонирован"); await loadProfiles(); break;
     case "check": await call("check_profiles", ids); break;
+    case "checkfp": {
+      const r = await call("open_check_sites", ids[0]);
+      if (!r.ok) toast(r.error, "err"); else toast(r.launched ? "Запускаю профиль с сайтами проверки" : "Открываю сайты проверки", "info");
+      break;
+    }
+    case "script": openScripts(ids); break;
+    case "folder_move": {
+      const cur = ids.length === 1 ? (one?.folder || "") : "";
+      const name = await promptBox("В папку", ids.length > 1 ? `Профилей: ${ids.length}. Пустое поле: убрать из папки` : "Пустое поле: убрать из папки", cur);
+      if (name === null) break;
+      await call("set_folder", ids, name);
+      toast(name ? `Перемещено в «${name}»` : "Убрано из папки");
+      await loadProfiles();
+      break;
+    }
     case "changeip": { const r = await call("change_ip", ids[0]); if (!r.ok) toast(r.error, "err"); else toast("Меняю IP…", "info"); break; }
     case "cookies": openCookies(ids, "import"); break;
     case "cleartabs": await call("clear_tabs", ids[0]); toast("Сохранённые вкладки очищены"); await loadProfiles(); break;
@@ -324,6 +379,8 @@ function renderBulk() {
        <button class="btn btn-sm btn-ghost" data-bulk="stop">${icon("stop")}Остановить</button>
        <button class="btn btn-sm btn-ghost" data-bulk="check">${icon("activity")}Прокси</button>
        <button class="btn btn-sm btn-ghost" data-bulk="cookies">${icon("cookie")}Cookies</button>
+       <button class="btn btn-sm btn-ghost" data-bulk="script">${icon("terminal")}Скрипт</button>
+       <button class="btn btn-sm btn-ghost" data-bulk="folder_move">${icon("folder")}В папку</button>
        <button class="btn btn-sm btn-ghost" data-bulk="clone">${icon("copy")}Клонировать</button>
        <button class="btn btn-sm btn-ghost" data-bulk="regen">${icon("refresh")}Отпечаток</button>
        <button class="btn btn-sm btn-stop" style="min-width:0" data-bulk="delete">${icon("trash")}Удалить</button>`
@@ -379,12 +436,12 @@ async function renderFp() {
 async function openDrawer(id = null) {
   closeMenu();
   S.editing = id;
-  const p = S.profiles.find((x) => x.id === id) || { name: "", tags: [], start_url: "", notes: "", locale: "", geoip: true, block_webrtc: false,
+  const p = S.profiles.find((x) => x.id === id) || { name: "", tags: [], folder: S.folder || "", start_url: "", notes: "", locale: "", geoip: true, block_webrtc: false,
     block_images: false, os: "windows", proxy: "", change_ip_url: "", color: "", restore_tabs: true, use_extensions: true, economy: false, tabs: 0 };
   if (id && p.running) toast("Профиль запущен: можно менять название, теги и заметку", "info");
   $("#drawer-title").textContent = id ? "Редактирование профиля" : "Новый профиль";
   const f = $("#profile-form");
-  f.name.value = p.name; f.tags.value = p.tags.join(", "); f.start_url.value = p.start_url; f.notes.value = p.notes;
+  f.name.value = p.name; f.tags.value = p.tags.join(", "); f.folder.value = p.folder || ""; f.start_url.value = p.start_url; f.notes.value = p.notes;
   f.locale.value = p.locale; f.geoip.checked = p.geoip; f.block_webrtc.checked = p.block_webrtc; f.block_images.checked = p.block_images;
   f.change_ip_url.value = p.change_ip_url || ""; f.restore_tabs.checked = p.restore_tabs; f.use_extensions.checked = p.use_extensions; f.economy.checked = p.economy;
   $("#tabs-info").textContent = p.tabs ? `(сейчас сохранено: ${p.tabs})` : "";
@@ -405,7 +462,7 @@ async function openDrawer(id = null) {
   $("#drawer-overlay").hidden = false;
   setTimeout(() => f.name.focus(), 50);
 }
-function closeOverlays() { $$(".overlay").forEach((o) => { if (o.id !== "confirm-overlay") o.hidden = true; }); }
+function closeOverlays() { $$(".overlay").forEach((o) => { if (o.id !== "confirm-overlay" && o.id !== "prompt-overlay") o.hidden = true; }); }
 
 function currentProxy() {
   if (S.form.proxyMode === "saved") return { proxy: $("#proxy-select").value, proxy_type: "http" };
@@ -416,7 +473,7 @@ function currentProxy() {
 async function saveProfile() {
   const f = $("#profile-form");
   const data = {
-    name: f.name.value, tags: f.tags.value, start_url: f.start_url.value.trim(), notes: f.notes.value,
+    name: f.name.value, tags: f.tags.value, folder: f.folder.value.trim(), start_url: f.start_url.value.trim(), notes: f.notes.value,
     locale: f.locale.value.trim(), geoip: f.geoip.checked, block_webrtc: f.block_webrtc.checked,
     block_images: f.block_images.checked, os: S.form.os, ...currentProxy(),
     change_ip_url: S.form.proxyMode === "none" ? "" : f.change_ip_url.value.trim(), color: S.form.color,
@@ -588,6 +645,185 @@ async function addExtensions(files) {
   loadExtensions();
 }
 
+/* ---------------------------------------------------------------- prompt */
+function promptBox(title, text, value = "", okText = "OK") {
+  return new Promise((resolve) => {
+    const o = $("#prompt-overlay"), inp = $("#prompt-input");
+    $("#prompt-title").textContent = title; $("#prompt-text").textContent = text; $("#prompt-ok").textContent = okText;
+    inp.value = value; o.hidden = false; setTimeout(() => { inp.focus(); inp.select(); }, 30);
+    const done = (v) => { o.hidden = true; $("#prompt-ok").onclick = null; o.onmousedown = null; inp.onkeydown = null; $("[data-pclose]", o).onclick = null; resolve(v); };
+    $("#prompt-ok").onclick = () => done(inp.value.trim());
+    $("[data-pclose]", o).onclick = () => done(null);
+    o.onmousedown = (e) => { if (e.target === o) done(null); };
+    inp.onkeydown = (e) => { if (e.key === "Enter") done(inp.value.trim()); if (e.key === "Escape") { e.stopPropagation(); done(null); } };
+  });
+}
+
+/* ---------------------------------------------------------------- scripts */
+let scriptsFor = [];
+async function openScripts(ids) {
+  closeMenu();
+  scriptsFor = ids;
+  const one = S.profiles.find((p) => p.id === ids[0]);
+  $("#scripts-title").textContent = ids.length > 1 ? `Скрипт · ${ids.length} ${plural(ids.length, "профиль", "профиля", "профилей")}` : `Скрипт · ${one?.name || ""}`;
+  $("#scripts-overlay").hidden = false;
+  const list = await call("list_scripts");
+  $("#script-list").innerHTML = list.length ? list.map((x) => `
+    <div class="script-item" data-script="${esc(x.name)}">
+      <div class="ext-icon">${icon("terminal")}</div>
+      <div class="ext-body"><b>${esc(x.name)}</b><p>${esc(x.description) || "&nbsp;"}</p></div>
+      <button class="btn btn-sm btn-start" data-run>${icon("play")}Запустить</button>
+    </div>`).join("") : `<p class="muted">Скриптов нет. Положите .py файлы в папку скриптов.</p>`;
+}
+async function runScript(name) {
+  const r = await call("run_script", scriptsFor, name);
+  if (!r.ok) { toast(r.error, "err"); return; }
+  toast(`Скрипт ${name}: ${scriptsFor.length} ${plural(scriptsFor.length, "профиль", "профиля", "профилей")}`, "info");
+  closeOverlays();
+  pollState();
+}
+
+/* ---------------------------------------------------------------- logs */
+async function openLogs() {
+  $("#logs-overlay").hidden = false;
+  await refreshLogs();
+}
+async function refreshLogs() {
+  const r = await call("read_log", 600);
+  const v = $("#log-view");
+  v.textContent = r.text || "Лог пуст";
+  $("#log-path").textContent = r.path || "";
+  v.parentElement.scrollTop = v.parentElement.scrollHeight;
+}
+
+/* ---------------------------------------------------------------- settings */
+const API_DOC = (port, token) => `Базовый адрес: http://127.0.0.1:${port}/api/v1
+Заголовок:     Authorization: Bearer ${token}
+
+GET  /status                       версия, готовность браузера, запущенные
+GET  /profiles[?folder=&tag=]      список профилей
+POST /profiles                     создать: {"name", "proxy", "os", "folder", "tags", "start_url"}
+GET  /profiles/<id>                профиль
+POST /profiles/<id>/start          {"headless": false, "script": "x.py", "urls": [], "wait": true}
+POST /profiles/<id>/stop
+POST /profiles/<id>/open           {"urls": ["https://..."]}
+GET  /profiles/<id>/tabs           открытые вкладки
+GET  /profiles/<id>/cookies        cookies (JSON)
+POST /profiles/<id>/cookies        импорт: JSON-массив или Netscape cookies.txt
+POST /profiles/<id>/script         {"name": "x.py", "wait": true}
+GET  /scripts                      список скриптов
+
+Пример (Python):
+import requests
+api = "http://127.0.0.1:${port}/api/v1"
+h = {"Authorization": "Bearer ${token}"}
+pid = requests.get(f"{api}/profiles", headers=h).json()["profiles"][0]["id"]
+requests.post(f"{api}/profiles/{pid}/start", json={"urls": ["https://example.com"]}, headers=h)`;
+
+function fmtSize(b) { return b > 1048576 ? `${(b / 1048576).toFixed(1)} МБ` : `${Math.max(1, Math.round(b / 1024))} КБ`; }
+
+async function loadSettings() {
+  const st = S.settings = await call("get_settings");
+  $$("[data-set]").forEach((el) => {
+    const v = st[el.dataset.set];
+    if (el.type === "checkbox") el.checked = !!v;
+    else if (el.dataset.list !== undefined) el.value = (v || []).join("\n");
+    else el.value = v ?? "";
+  });
+  $("#api-token").value = st.api_token;
+  $("#api-state").innerHTML = st.api_enabled
+    ? (st.api_running ? `<span class="ok-text">Работает: http://127.0.0.1:${st.api_port}/api/v1</span>` : `<span class="err-text">Не запущен: ${esc(st.api_error || "ошибка")}</span>`)
+    : "Выключен";
+  $("#api-doc").textContent = API_DOC(st.api_port, st.api_token);
+  $("#enc-state").textContent = st.encryption
+    ? "Прокси (с логинами и паролями) хранятся на диске зашифрованными средствами Windows (DPAPI): расшифровать их может только ваша учётная запись Windows на этом ПК. Пароль на приложение закрывает доступ к интерфейсу."
+    : "Шифрование прокси доступно только в Windows. Пароль на приложение закрывает доступ к интерфейсу.";
+  $("#pw-old-row").hidden = !st.password_set;
+  $("#pw-remove").hidden = !st.password_set;
+  $("#pw-new-label").textContent = st.password_set ? "Новый пароль" : "Пароль на вход в приложение";
+  $("#pw-old").value = ""; $("#pw-new").value = "";
+  $("#btn-lock").hidden = !st.password_set;
+  renderBackups(st.backups, st.last_backup);
+  renderUpdate(st.update);
+}
+
+let saveTimer = null;
+function settingChanged(el) {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    const data = {};
+    $$("[data-set]").forEach((x) => {
+      data[x.dataset.set] = x.type === "checkbox" ? x.checked : x.dataset.list !== undefined ? x.value.split("\n") : x.type === "number" ? Number(x.value) : x.value;
+    });
+    const r = await call("set_settings", data);
+    if (!r.ok) toast(r.error, "err"); else toast("Настройки сохранены");
+    loadSettings();
+  }, el.tagName === "TEXTAREA" || el.type === "number" ? 700 : 0);
+}
+
+function renderBackups(list, last) {
+  $("#backup-list").innerHTML = (list || []).map((b) => `
+    <div class="backup-item" data-backup="${esc(b.name)}">
+      ${icon("archive")}<div class="grow"><b>${esc(new Date(b.created).toLocaleString("ru-RU"))}</b>
+      <small class="muted">${b.broken ? "повреждён" : `${b.profiles} ${plural(b.profiles, "профиль", "профиля", "профилей")} · ${fmtSize(b.size)}`}</small></div>
+      <button class="btn btn-sm btn-ghost" data-restore ${b.broken ? "disabled" : ""}>${icon("refresh")}Восстановить</button>
+      <button class="icon-btn" data-bdel title="Удалить">${icon("trash")}</button>
+    </div>`).join("") || `<p class="muted small">Бэкапов пока нет${last ? "" : ": первый создастся автоматически"}</p>`;
+}
+
+function renderUpdate(u) {
+  if (!u) return;
+  const show = u.state === "available" && !S.updateHidden;
+  $("#update-dot").hidden = u.state !== "available";
+  $("#update-banner").hidden = !show && u.state !== "downloading";
+  $("#update-text").textContent = u.state === "downloading" ? `${u.message} ${u.progress}%` : u.message;
+  $("#update-install").hidden = !u.can_install || u.state === "downloading";
+  $("#update-notes").hidden = u.state === "downloading";
+  if (!$("#page-settings").hidden) {
+    $("#update-state").textContent = `Установлена версия ${u.current}. ${u.state === "idle" ? "" : u.message}${u.state === "downloading" ? ` ${u.progress}%` : ""}`;
+    $("#update-install-2").hidden = !(u.state === "available");
+    $("#update-install-2").innerHTML = u.can_install ? `${icon("download")}Установить` : `${icon("download")}Открыть страницу релиза`;
+  }
+  S.update = u;
+}
+async function installUpdate() {
+  const u = S.update;
+  if (!u?.can_install) { if (u?.latest?.url) call("open_url", u.latest.url); return; }
+  if (S.profiles.some((p) => p.running) && !(await confirmBox("Установить обновление?", "Запущенные профили будут закрыты, приложение перезапустится.", "Обновить"))) return;
+  closeOverlays();
+  const r = await call("install_update");
+  if (!r.ok) toast(r.error, "err"); else toast("Скачиваю обновление…", "info");
+}
+function openNotes() {
+  const u = S.update; if (!u?.latest) return;
+  $("#notes-title").textContent = `Версия ${u.latest.version}`;
+  $("#notes-text").textContent = u.latest.notes || "Описание изменений не указано.";
+  $("#notes-install").innerHTML = u.can_install ? `${icon("download")}Обновить` : `${icon("download")}Скачать`;
+  $("#notes-overlay").hidden = false;
+}
+
+/* ---------------------------------------------------------------- lock */
+function showLock(on) {
+  S.locked = on;
+  $("#lock").hidden = !on;
+  if (on) { closeOverlays(); $("#lock-input").value = ""; $("#lock-err").textContent = ""; setTimeout(() => $("#lock-input").focus(), 50); }
+}
+
+/* ---------------------------------------------------------------- native file pickers */
+async function pickProfiles() {
+  const r = await call("pick_import_profiles");
+  if (r.cancelled) return;
+  if (r.names?.length) { toast(r.names.length > 1 ? `Импортировано профилей: ${r.names.length}` : `Профиль «${r.names[0]}» импортирован`); closeOverlays(); showPage("profiles"); await loadProfiles(); }
+  if (r.errors?.length) toast(r.errors.join("; "), "err");
+}
+async function pickExtensions() {
+  const r = await call("pick_extensions");
+  if (r.cancelled) return;
+  if (r.names?.length) toast(`Добавлено расширений: ${r.names.length}`);
+  if (r.errors?.length) toast(r.errors.join("; "), "err");
+  loadExtensions();
+}
+
 /* ---------------------------------------------------------------- events */
 function bind() {
   $$(".nav-item").forEach((a) => a.addEventListener("click", () => showPage(a.dataset.page)));
@@ -665,6 +901,7 @@ function bind() {
       return;
     }
     if (a === "cookies") return openCookies([...S.selected], "import");
+    if (a === "script") return openScripts([...S.selected]);
     menuAction(a, [...S.selected]);
   });
 
@@ -695,14 +932,93 @@ function bind() {
   });
   $("#check-all-px").addEventListener("change", (e) => { S.proxies.forEach((x) => (e.target.checked ? S.selectedPx.add(x.id) : S.selectedPx.delete(x.id))); loadProxies(); });
 
+  // folders (sidebar)
+  $("#folders").addEventListener("click", async (e) => {
+    const a = e.target.closest("[data-folder]"); if (!a) return;
+    const key = a.dataset.folder;
+    if (e.target.closest("[data-frename]")) {
+      e.stopPropagation();
+      const name = await promptBox("Переименовать папку", "Пустое поле: удалить папку (профили останутся)", key);
+      if (name === null) return;
+      await call("rename_folder", key, name);
+      if (S.folder === key) S.folder = name || null;
+      await loadProfiles();
+      return;
+    }
+    S.folder = S.folder === key && S.page === "profiles" ? null : key;
+    if (S.page !== "profiles") { showPage("profiles"); S.folder = key; }
+    renderProfiles();
+  });
+  // scripts
+  $("#script-list").addEventListener("click", (e) => { const it = e.target.closest("[data-script]"); if (it && e.target.closest("[data-run]")) runScript(it.dataset.script); });
+  $("#scripts-dir").onclick = () => call("open_scripts_dir");
+  $("#btn-scripts-dir").onclick = () => call("open_scripts_dir");
+  // logs
+  $("#btn-logs").onclick = openLogs;
+  $("#btn-logs-2").onclick = openLogs;
+  $("#log-refresh").onclick = refreshLogs;
+  $("#log-copy").onclick = async () => { if (await copyText($("#log-view").textContent)) toast("Лог скопирован"); };
+  $("#log-clear").onclick = async () => { await call("clear_log"); refreshLogs(); };
+  // settings
+  $("#page-settings").addEventListener("change", (e) => { if (e.target.matches("[data-set]")) settingChanged(e.target); });
+  $("#page-settings").addEventListener("input", (e) => { if (e.target.matches("textarea[data-set]")) settingChanged(e.target); });
+  $("#api-token-copy").onclick = async () => { if (await copyText($("#api-token").value)) toast("Токен скопирован"); };
+  $("#api-token-new").onclick = async () => {
+    if (!(await confirmBox("Сгенерировать новый токен?", "Скрипты со старым токеном перестанут работать.", "Сгенерировать"))) return;
+    await call("regenerate_api_token"); toast("Новый токен создан"); loadSettings();
+  };
+  $("#pw-save").onclick = async () => {
+    const nw = $("#pw-new").value;
+    if (!nw) { toast("Введите новый пароль", "err"); return; }
+    const r = await call("set_password", $("#pw-old").value, nw);
+    if (!r.ok) toast(r.error, "err"); else { toast("Пароль сохранён. Он понадобится при следующем запуске"); loadSettings(); }
+  };
+  $("#pw-remove").onclick = async () => {
+    const r = await call("set_password", $("#pw-old").value, "");
+    if (!r.ok) toast(r.error, "err"); else { toast("Пароль убран"); loadSettings(); }
+  };
+  $("#btn-lock").onclick = async () => { const r = await call("lock_now"); if (r.ok) showLock(true); };
+  $("#lock-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const r = await api.unlock($("#lock-input").value);
+    if (!r.ok) { $("#lock-err").textContent = r.error; $("#lock-input").select(); return; }
+    const first = !S.booted;
+    showLock(false);
+    if (first) await bootUnlocked();
+  });
+  $("#backup-now").onclick = async () => { const r = await call("backup_now"); if (!r.ok) toast(r.error, "err"); else { $("#backup-state").textContent = "Создаю бэкап…"; $("#backup-now").disabled = true; } };
+  $("#backup-dir").onclick = () => call("open_backups_dir");
+  $("#backup-list").addEventListener("click", async (e) => {
+    const it = e.target.closest("[data-backup]"); if (!it) return;
+    const name = it.dataset.backup;
+    if (e.target.closest("[data-restore]")) {
+      if (!(await confirmBox("Восстановить из бэкапа?", "Профили из бэкапа заменят текущие с тем же ID, удалённые вернутся. Запущенные профили пропускаются. Новые профили, созданные после бэкапа, не тронутся.", "Восстановить"))) return;
+      const r = await call("restore_backup", name);
+      if (!r.ok) toast(r.error, "err"); else toast(`Восстановлено профилей: ${r.restored}${r.skipped ? `, пропущено запущенных: ${r.skipped}` : ""}`);
+      await loadProfiles();
+    }
+    if (e.target.closest("[data-bdel]") && await confirmBox("Удалить бэкап?", name)) { await call("delete_backup", name); loadSettings(); }
+  });
+  // updates
+  $("#update-check").onclick = async () => { $("#update-state").textContent = "Проверяю…"; const r = await call("check_updates"); S.updateHidden = false; renderUpdate(r.update); };
+  $("#update-install").onclick = installUpdate;
+  $("#update-install-2").onclick = installUpdate;
+  $("#notes-install").onclick = installUpdate;
+  $("#update-notes").onclick = openNotes;
+  $("#update-hide").onclick = () => { S.updateHidden = true; $("#update-banner").hidden = true; };
+  $("#notes-open").onclick = () => { if (S.update?.latest?.url) call("open_url", S.update.latest.url); };
+  // native pickers: big files are read by Python from disk, not sent through the UI bridge
+  $("#profile-drop").addEventListener("click", (e) => { if (S.native) { e.preventDefault(); pickProfiles(); } });
+  $("#ext-file").closest("label").addEventListener("click", (e) => { if (S.native) { e.preventDefault(); pickExtensions(); } });
+
   // overlays close
   $$(".overlay").forEach((o) => {
-    if (o.id === "confirm-overlay") return;
+    if (o.id === "confirm-overlay" || o.id === "prompt-overlay") return;
     o.addEventListener("mousedown", (e) => { if (e.target === o) closeOverlays(); });
     $$("[data-close]", o).forEach((b) => b.addEventListener("click", closeOverlays));
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { closeMenu(); if (!$("#confirm-overlay").hidden) $("#confirm-overlay").click(); else closeOverlays(); }
+    if (e.key === "Escape") { closeMenu(); if (!$("#confirm-overlay").hidden) $("#confirm-overlay").click(); else if ($("#prompt-overlay").hidden) closeOverlays(); }
     if (e.key === "Enter" && e.ctrlKey && !$("#drawer-overlay").hidden) saveProfile();
     if ((e.ctrlKey && e.key.toLowerCase() === "n") && $("#drawer-overlay").hidden) { e.preventDefault(); openDrawer(null); }
     if ((e.ctrlKey && e.key.toLowerCase() === "f")) { e.preventDefault(); showPage("profiles"); $("#search").focus(); }
@@ -715,8 +1031,15 @@ async function boot() {
   const info = await call("app_info");
   $("#version").textContent = `v${info.version}`;
   S.colors = info.colors;
+  S.native = !!info.native;
   $("#btn-data-dir").title = info.data_dir;
+  if (info.locked) { showLock(true); return; }
+  await bootUnlocked();
+}
+async function bootUnlocked() {
+  S.booted = true;
   renderSetup(await call("setup_status"));
+  call("get_settings").then((st) => { $("#btn-lock").hidden = !st.password_set; renderUpdate(st.update); });
   await loadProfiles();
   S.proxies = await call("list_proxies");
   $("#cnt-proxies").textContent = S.proxies.length;
