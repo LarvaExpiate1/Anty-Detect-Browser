@@ -19,6 +19,12 @@ const ICONS = {
   check: '<path d="M20 6 9 17l-5-5"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
   alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/>',
+  puzzle: '<path d="M19.4 13.5c.9 0 1.6-.7 1.6-1.6s-.7-1.6-1.6-1.6H18V6a1 1 0 0 0-1-1h-4.3V3.6C12.7 2.7 12 2 11.1 2S9.5 2.7 9.5 3.6V5H5a1 1 0 0 0-1 1v4.3h1.4c.9 0 1.6.7 1.6 1.6s-.7 1.6-1.6 1.6H4V18a1 1 0 0 0 1 1h4.5v-1.4c0-.9.7-1.6 1.6-1.6s1.6.7 1.6 1.6V19H17a1 1 0 0 0 1-1v-4.5z"/>',
+  star: '<path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5L2.5 9.4l6.6-.9z"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+  cookie: '<path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"/><path d="M8.5 8.5h.01M16 15.5h.01M12 12h.01M11 17h.01M7 14h.01"/>',
+  shuffle: '<path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22"/><path d="m18 2 4 4-4 4"/><path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2"/><path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"/><path d="m18 14 4 4-4 4"/>',
+  archive: '<rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
   key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>',
   windows: '<path d="M3 5.5 10.5 4.5v7H3zM12 4.3 21 3v8.5h-9zM3 12.5h7.5v7L3 18.5zM12 12.5h9V21l-9-1.3z" fill="currentColor" stroke="none"/>',
   apple: '<path d="M16.4 12.6c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 0-1.9-.9-3.2-.8-1.6 0-3.1 1-4 2.4-1.7 3-.4 7.4 1.2 9.8.8 1.2 1.8 2.5 3 2.4 1.2 0 1.7-.8 3.1-.8 1.5 0 1.9.8 3.2.8 1.3 0 2.1-1.2 2.9-2.4.9-1.4 1.3-2.7 1.3-2.8 0 0-2.4-1-2.4-3.9zM14 5.5c.7-.8 1.1-1.9 1-3-1 0-2.1.6-2.8 1.4-.6.7-1.2 1.8-1 2.9 1 .1 2.1-.5 2.8-1.3z" fill="currentColor" stroke="none"/>',
@@ -38,6 +44,29 @@ const call = async (name, ...args) => {
   try { return await api[name](...args); } catch (e) { toast(String(e?.message || e), "err"); throw e; }
 };
 const plural = (n, a, b, c) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? a : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? b : c; };
+
+function ago(iso) {
+  if (!iso) return "";
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return "только что";
+  const m = Math.floor(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
+  if (m < 60) return `${m} ${plural(m, "минуту", "минуты", "минут")} назад`;
+  if (h < 24) return `${h} ${plural(h, "час", "часа", "часов")} назад`;
+  if (d < 30) return `${d} ${plural(d, "день", "дня", "дней")} назад`;
+  return new Date(iso).toLocaleDateString("ru-RU");
+}
+const readFile = (file, asText) => new Promise((res, rej) => {
+  const r = new FileReader();
+  r.onload = () => res(asText ? r.result : String(r.result).split(",")[1]);
+  r.onerror = () => rej(r.error);
+  asText ? r.readAsText(file) : r.readAsDataURL(file);
+});
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch (_) {
+    const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
+    const ok = document.execCommand("copy"); ta.remove(); return ok;
+  }
+}
 
 function toast(text, kind = "ok") {
   const t = document.createElement("div");
@@ -63,7 +92,12 @@ const S = {
   filter: "all",
   search: "",
   editing: null,         // profile id or null (new)
-  form: { proxyMode: "none", proxyType: "http", os: "windows" },
+  form: { proxyMode: "none", proxyType: "http", os: "windows", color: "" },
+  sort: { key: "", dir: 1 },
+  colors: [""],
+  extensions: [],
+  setupReady: false,
+  cookiesFor: [],
 };
 
 /* ---------------------------------------------------------------- navigation */
@@ -72,8 +106,10 @@ function showPage(page) {
   $$(".nav-item").forEach((a) => a.classList.toggle("active", a.dataset.page === page));
   $("#page-profiles").hidden = page !== "profiles";
   $("#page-proxies").hidden = page !== "proxies";
+  $("#page-extensions").hidden = page !== "extensions";
   closeMenu();
   if (page === "proxies") loadProxies();
+  if (page === "extensions") loadExtensions();
   renderBulk();
 }
 
@@ -94,6 +130,16 @@ function filteredProfiles() {
     if (!q) return true;
     const hay = [p.name, p.notes, p.proxy_info?.host, p.last_ip, p.last_country, ...p.tags].join(" ").toLowerCase();
     return hay.includes(q);
+  }).sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    const { key, dir } = S.sort;
+    if (!key) return 0;
+    const ORDER = { running: 0, starting: 1, checking: 2, error: 3, idle: 4 };
+    const val = (p) => key === "state" ? ORDER[p.state] : key === "proxy" ? (p.proxy_info ? `${p.proxy_info.host}` : "\uffff")
+      : key === "last_launch" ? (p.last_launch || "") : String(p[key] || "").toLowerCase();
+    const va = val(a), vb = val(b);
+    if (key === "last_launch") return (va < vb ? 1 : va > vb ? -1 : 0) * dir;
+    return (va < vb ? -1 : va > vb ? 1 : 0) * dir;
   });
 }
 
@@ -134,18 +180,26 @@ function renderProfiles() {
   $("#profiles-body").innerHTML = list.map((p) => `
     <tr data-id="${p.id}" class="${S.selected.has(p.id) ? "selected" : ""}">
       <td><label class="check"><input type="checkbox" data-check ${S.selected.has(p.id) ? "checked" : ""}><span></span></label></td>
-      <td><div class="pname"><div class="os-badge" title="${OS_NAME[p.os] || p.os}">${icon(OS_ICON[p.os] || "globe")}</div>
-        <div><div class="pname-title" data-edit>${esc(p.name)}</div>
+      <td><div class="pname">
+        <div class="os-badge ${p.color ? "colored" : ""}" title="${OS_NAME[p.os] || p.os}" style="${p.color ? `color:${p.color};border-color:${p.color}66;background:${p.color}1f` : ""}">${icon(OS_ICON[p.os] || "globe")}</div>
+        <div><div class="pname-title-row"><span class="pname-title" data-edit>${esc(p.name)}</span>
+          <button class="star ${p.pinned ? "on" : ""}" data-pin title="${p.pinned ? "Открепить" : "Закрепить сверху"}">${icon("star")}</button></div>
         ${p.tags.length ? `<div class="tags">${p.tags.map((t) => `<span class="tag" style="${tagStyle(t)}">${esc(t)}</span>`).join("")}</div>` : ""}</div></div></td>
       <td>${statusChip(p)}</td>
       <td>${proxyCell(p)}</td>
+      <td class="launch-cell">${p.last_launch ? `${esc(ago(p.last_launch))}<small>${p.launches} ${plural(p.launches, "запуск", "запуска", "запусков")}${p.tabs ? ` · ${p.tabs} ${plural(p.tabs, "вкладка", "вкладки", "вкладок")}` : ""}</small>` : '<span class="faint">ещё не запускался</span>'}</td>
       <td><div class="notes-cell" title="${esc(p.notes)}">${esc(p.notes) || '<span class="faint">—</span>'}</div></td>
       <td class="actions">
         ${p.running ? `<button class="btn btn-sm btn-stop" data-stop>${icon("stop")}Стоп</button>`
                     : `<button class="btn btn-sm btn-start" data-start>${icon("play")}Запустить</button>`}
         <button class="icon-btn" data-menu title="Ещё">${icon("more")}</button>
       </td>
-    </tr>`).join("") || (S.profiles.length ? `<tr><td colspan="6" class="muted" style="text-align:center;padding:40px">Ничего не найдено</td></tr>` : "");
+    </tr>`).join("") || (S.profiles.length ? `<tr><td colspan="7" class="muted" style="text-align:center;padding:40px">Ничего не найдено</td></tr>` : "");
+  $$("#profiles-table th[data-sort]").forEach((th) => {
+    th.classList.toggle("asc", S.sort.key === th.dataset.sort && S.sort.dir === 1);
+    th.classList.toggle("desc", S.sort.key === th.dataset.sort && S.sort.dir === -1);
+  });
+  $("#btn-stop-all").hidden = !S.profiles.some((p) => p.running);
   const all = $("#check-all"), vis = list.map((p) => p.id), selVis = vis.filter((id) => S.selected.has(id));
   all.checked = vis.length > 0 && selVis.length === vis.length;
   all.indeterminate = selVis.length > 0 && selVis.length < vis.length;
@@ -155,7 +209,9 @@ function renderProfiles() {
 async function pollState() {
   if (!api) return;
   try {
-    const st = await api.get_state();
+    const res = await api.get_state();
+    renderSetup(res.setup);
+    const st = res.profiles;
     let changed = Object.keys(st).length !== S.profiles.length;
     for (const p of S.profiles) {
       const s = st[p.id];
@@ -168,7 +224,20 @@ async function pollState() {
       if (Object.keys(st).length !== S.profiles.length) await loadProfiles(); else renderProfiles();
     }
     if (S.page === "proxies" && S.proxies.some((x) => x.status === "checking")) loadProxies();
+    if (S.page === "profiles" && changed === false && Math.random() < 0.02) renderProfiles(); // refresh "N минут назад"
   } catch (_) { /* ignore */ }
+}
+
+function renderSetup(s) {
+  if (!s) return;
+  S.setupReady = s.state === "ready";
+  const b = $("#setup-banner");
+  b.hidden = S.setupReady;
+  if (S.setupReady) return;
+  b.classList.toggle("error", s.state === "error");
+  $("#setup-text").textContent = s.message;
+  $("#setup-spin").hidden = s.state === "error";
+  $("#setup-retry").hidden = s.state !== "error";
 }
 
 /* ---------------------------------------------------------------- row menu */
@@ -182,7 +251,13 @@ function openMenu(btn, id) {
     <button data-m="edit">${icon("edit")}Изменить</button>
     <button data-m="clone">${icon("copy")}Клонировать</button>
     <button data-m="check">${icon("activity")}Проверить прокси</button>
+    ${p.change_ip_url ? `<button data-m="changeip">${icon("shuffle")}Сменить IP</button>` : ""}
+    <button data-m="cookies">${icon("cookie")}Cookies: импорт / экспорт</button>
     <button data-m="regen">${icon("refresh")}Новый отпечаток</button>
+    ${p.tabs ? `<button data-m="cleartabs">${icon("x")}Забыть вкладки (${p.tabs})</button>` : ""}
+    <hr>
+    <button data-m="export">${icon("archive")}Экспорт профиля в файл</button>
+    <button data-m="copyproxy" ${p.proxy ? "" : "hidden"}>${icon("copy")}Копировать прокси</button>
     <button data-m="folder">${icon("folder")}Открыть папку профиля</button>
     <hr><button data-m="delete" class="danger">${icon("trash")}Удалить</button>`;
   m.hidden = false;
@@ -198,12 +273,23 @@ async function menuAction(action, ids) {
     case "edit": openDrawer(ids[0]); break;
     case "start": {
       const r = await call("launch", ids);
+      if (!r.ok) { toast(r.error, "info"); break; }
       if (r.count) toast(ids.length > 1 ? `Запускаю ${r.count} ${plural(r.count, "профиль", "профиля", "профилей")}` : `Запускаю «${one?.name}»`, "info");
       break;
     }
     case "stop": await call("stop", ids); break;
     case "clone": await call("clone_profiles", ids); toast(ids.length > 1 ? "Профили клонированы" : "Профиль клонирован"); await loadProfiles(); break;
     case "check": await call("check_profiles", ids); break;
+    case "changeip": { const r = await call("change_ip", ids[0]); if (!r.ok) toast(r.error, "err"); else toast("Меняю IP…", "info"); break; }
+    case "cookies": openCookies(ids, "import"); break;
+    case "cleartabs": await call("clear_tabs", ids[0]); toast("Сохранённые вкладки очищены"); await loadProfiles(); break;
+    case "pin": await call("toggle_pin", ids[0]); await loadProfiles(); break;
+    case "copyproxy": if (await copyText(one.proxy)) toast("Прокси скопирован"); break;
+    case "export": {
+      const r = await call("export_profile", ids[0]);
+      if (!r.ok) toast(r.error, "err"); else if (!r.cancelled) toast(`Профиль сохранён: ${r.path}`);
+      break;
+    }
     case "regen": {
       const r = await call("regenerate_fingerprints", ids);
       toast(r.count ? "Новый отпечаток сгенерирован, cookies сохранены" : "Запущенные профили пропущены", r.count ? "ok" : "info");
@@ -230,12 +316,14 @@ function renderBulk() {
   const set = isProfiles ? S.selected : S.selectedPx;
   const bar = $("#bulkbar");
   bar.hidden = set.size === 0;
+  document.body.classList.toggle("has-bulk", set.size > 0);
   if (!set.size) return;
   $("#bulk-count").textContent = `Выбрано: ${set.size}`;
   $("#bulk-actions").innerHTML = isProfiles
     ? `<button class="btn btn-sm btn-start" data-bulk="start">${icon("play")}Запустить</button>
        <button class="btn btn-sm btn-ghost" data-bulk="stop">${icon("stop")}Остановить</button>
        <button class="btn btn-sm btn-ghost" data-bulk="check">${icon("activity")}Прокси</button>
+       <button class="btn btn-sm btn-ghost" data-bulk="cookies">${icon("cookie")}Cookies</button>
        <button class="btn btn-sm btn-ghost" data-bulk="clone">${icon("copy")}Клонировать</button>
        <button class="btn btn-sm btn-ghost" data-bulk="regen">${icon("refresh")}Отпечаток</button>
        <button class="btn btn-sm btn-stop" style="min-width:0" data-bulk="delete">${icon("trash")}Удалить</button>`
@@ -257,7 +345,12 @@ function setProxyMode(mode) {
   $("#proxy-saved").hidden = mode !== "saved";
   $("#proxy-new").hidden = mode !== "new";
   $("#proxy-check-row").hidden = mode === "none";
+  $("#change-ip-row").hidden = mode === "none";
   $("#proxy-result").innerHTML = "";
+}
+function setColor(c) {
+  S.form.color = c;
+  $("#colors").innerHTML = S.colors.map((x) => `<button type="button" data-color="${x}" class="${x === c ? "active" : ""}" title="${x ? "" : "Без цвета"}" style="${x ? `background:${x};outline-color:${x}` : ""}">${x ? "" : icon("x")}</button>`).join("");
 }
 function setOs(os) { S.form.os = os; setSeg($("#os-cards"), "os", os); renderFp(); }
 
@@ -286,12 +379,16 @@ async function renderFp() {
 async function openDrawer(id = null) {
   closeMenu();
   S.editing = id;
-  const p = S.profiles.find((x) => x.id === id) || { name: "", tags: [], start_url: "", notes: "", locale: "", geoip: true, block_webrtc: false, block_images: false, os: "windows", proxy: "" };
-  if (id && p.running) { toast("Сначала остановите профиль", "info"); return; }
+  const p = S.profiles.find((x) => x.id === id) || { name: "", tags: [], start_url: "", notes: "", locale: "", geoip: true, block_webrtc: false,
+    block_images: false, os: "windows", proxy: "", change_ip_url: "", color: "", restore_tabs: true, use_extensions: true, economy: false, tabs: 0 };
+  if (id && p.running) toast("Профиль запущен: можно менять название, теги и заметку", "info");
   $("#drawer-title").textContent = id ? "Редактирование профиля" : "Новый профиль";
   const f = $("#profile-form");
   f.name.value = p.name; f.tags.value = p.tags.join(", "); f.start_url.value = p.start_url; f.notes.value = p.notes;
   f.locale.value = p.locale; f.geoip.checked = p.geoip; f.block_webrtc.checked = p.block_webrtc; f.block_images.checked = p.block_images;
+  f.change_ip_url.value = p.change_ip_url || ""; f.restore_tabs.checked = p.restore_tabs; f.use_extensions.checked = p.use_extensions; f.economy.checked = p.economy;
+  $("#tabs-info").textContent = p.tabs ? `(сейчас сохранено: ${p.tabs})` : "";
+  setColor(p.color || "");
   S.proxies = await call("list_proxies");
   $("#cnt-proxies").textContent = S.proxies.length;
   const sel = $("#proxy-select");
@@ -322,6 +419,8 @@ async function saveProfile() {
     name: f.name.value, tags: f.tags.value, start_url: f.start_url.value.trim(), notes: f.notes.value,
     locale: f.locale.value.trim(), geoip: f.geoip.checked, block_webrtc: f.block_webrtc.checked,
     block_images: f.block_images.checked, os: S.form.os, ...currentProxy(),
+    change_ip_url: S.form.proxyMode === "none" ? "" : f.change_ip_url.value.trim(), color: S.form.color,
+    restore_tabs: f.restore_tabs.checked, use_extensions: f.use_extensions.checked, economy: f.economy.checked,
   };
   if (!data.name.trim()) { switchTab("main"); f.name.focus(); toast("Введите название профиля", "err"); return; }
   if (S.form.proxyMode !== "none" && !data.proxy) { switchTab("proxy"); toast("Укажите прокси", "err"); return; }
@@ -388,7 +487,21 @@ async function loadProxies() {
   renderBulk();
 }
 
+function importTab(tab) {
+  $$("#import-tabs .tab").forEach((t) => t.classList.toggle("active", t.dataset.itab === tab));
+  $$("#import-overlay [data-ipane]").forEach((el) => { el.hidden = el.dataset.ipane !== tab; });
+}
+async function importProfileFile(file) {
+  if (!file) return;
+  try {
+    const r = await call("import_profile_data", file.name, await readFile(file, false));
+    if (!r.ok) { toast(r.error, "err"); return; }
+    toast(`Профиль «${r.profile.name}» импортирован`);
+    closeOverlays(); showPage("profiles"); await loadProfiles();
+  } finally { $("#profile-file").value = ""; }
+}
 function openImport() {
+  importTab("proxies");
   $("#import-text").value = "";
   $("#import-create").checked = S.page === "profiles";
   $("#import-prefix-row").hidden = !$("#import-create").checked;
@@ -411,6 +524,70 @@ async function doImport() {
   } finally { btn.disabled = false; }
 }
 
+/* ---------------------------------------------------------------- cookies */
+let cookiesMode = "import", exportedText = "";
+function openCookies(ids, mode) {
+  closeMenu();
+  S.cookiesFor = ids;
+  const one = S.profiles.find((p) => p.id === ids[0]);
+  $("#cookies-title").textContent = ids.length > 1 ? `Cookies · ${ids.length} ${plural(ids.length, "профиль", "профиля", "профилей")}` : `Cookies · ${one?.name || ""}`;
+  $("#cookies-tabs [data-ctab=export]").hidden = ids.length > 1;
+  $("#cookies-overlay").hidden = false;
+  cookiesTab(mode);
+}
+async function cookiesTab(mode) {
+  cookiesMode = mode;
+  $$("#cookies-tabs .tab").forEach((t) => t.classList.toggle("active", t.dataset.ctab === mode));
+  const ta = $("#cookies-text");
+  const imp = mode === "import";
+  $("#cookies-file-btn").hidden = !imp; $("#cookies-apply").hidden = !imp;
+  $("#cookies-copy").hidden = imp; $("#cookies-save").hidden = imp;
+  ta.readOnly = !imp;
+  if (imp) {
+    ta.value = ""; ta.placeholder = '[{"domain": ".github.com", "name": "user_session", "value": "…", "path": "/"}]';
+    $("#cookies-hint").innerHTML = "Вставьте cookies в формате <b>JSON</b> (EditThisCookie, Dolphin, Cookie-Editor) или <b>Netscape cookies.txt</b>. Если профиль запущен, cookies добавятся сразу, иначе при следующем запуске.";
+    setTimeout(() => ta.focus(), 30);
+  } else {
+    ta.value = ""; $("#cookies-hint").innerHTML = `<span class="spinner"></span>`;
+    const r = await call("export_cookies", S.cookiesFor[0]);
+    if (!r.ok) { $("#cookies-hint").textContent = r.error; return; }
+    exportedText = r.text; ta.value = r.text;
+    $("#cookies-hint").textContent = r.count ? `Cookies: ${r.count}. Формат JSON совместим с EditThisCookie и Cookie-Editor.` : "Cookies пока нет: профиль ещё не запускался или сайты ничего не сохранили.";
+  }
+}
+async function applyCookies() {
+  const text = $("#cookies-text").value;
+  if (!text.trim()) { toast("Вставьте cookies", "err"); return; }
+  const r = await call("import_cookies", S.cookiesFor, text);
+  if (!r.ok) { toast(r.error, "err"); return; }
+  toast(r.live ? `Добавлено cookies: ${r.count}` : `Cookies (${r.count}) добавятся при следующем запуске`);
+  closeOverlays();
+}
+
+/* ---------------------------------------------------------------- extensions */
+async function loadExtensions() {
+  S.extensions = await call("list_extensions");
+  $("#cnt-ext").textContent = S.extensions.length;
+  $("#ext-empty").hidden = S.extensions.length > 0;
+  $("#ext-grid").innerHTML = S.extensions.map((e) => `
+    <div class="ext-card ${e.enabled ? "" : "off"}" data-ext="${esc(e.id)}">
+      <div class="ext-icon">${icon("puzzle")}</div>
+      <div class="ext-body"><b title="${esc(e.name)}">${esc(e.name)}</b><small>v${esc(e.version)}</small><p>${esc(e.description) || "&nbsp;"}</p></div>
+      <div class="ext-side">
+        <span class="toggle" title="${e.enabled ? "Выключить" : "Включить"}"><input type="checkbox" data-ext-toggle ${e.enabled ? "checked" : ""}><i></i></span>
+        <button class="icon-btn" data-ext-del title="Удалить">${icon("trash")}</button>
+      </div>
+    </div>`).join("");
+}
+async function addExtensions(files) {
+  for (const f of files) {
+    const r = await call("add_extension_data", f.name, await readFile(f, false));
+    r.ok ? toast(`Расширение «${f.name}» добавлено`) : toast(`${f.name}: ${r.error}`, "err");
+  }
+  $("#ext-file").value = "";
+  loadExtensions();
+}
+
 /* ---------------------------------------------------------------- events */
 function bind() {
   $$(".nav-item").forEach((a) => a.addEventListener("click", () => showPage(a.dataset.page)));
@@ -430,6 +607,38 @@ function bind() {
     if (e.target.closest("[data-stop]")) return menuAction("stop", [id]);
     if (e.target.closest("[data-menu]")) { e.stopPropagation(); menuFor === id ? closeMenu() : openMenu(e.target.closest("[data-menu]"), id); return; }
     if (e.target.closest("[data-edit]")) return openDrawer(id);
+    if (e.target.closest("[data-pin]")) return menuAction("pin", [id]);
+  });
+  $$("#profiles-table th[data-sort]").forEach((th) => th.addEventListener("click", () => {
+    const k = th.dataset.sort;
+    if (S.sort.key !== k) S.sort = { key: k, dir: 1 }; else if (S.sort.dir === 1) S.sort.dir = -1; else S.sort = { key: "", dir: 1 };
+    renderProfiles();
+  }));
+  $("#btn-stop-all").onclick = async () => { await call("stop_all"); toast("Останавливаю все профили", "info"); };
+  $("#btn-data-dir").onclick = () => call("open_data_dir");
+  $("#setup-retry").onclick = () => call("retry_setup");
+  $("#colors").addEventListener("click", (e) => { const b = e.target.closest("[data-color]"); if (b) setColor(b.dataset.color); });
+  // import modal
+  $("#import-tabs").addEventListener("click", (e) => { const t = e.target.closest("[data-itab]"); if (t) importTab(t.dataset.itab); });
+  $("#profile-file").addEventListener("change", (e) => importProfileFile(e.target.files[0]));
+  // cookies
+  $("#cookies-tabs").addEventListener("click", (e) => { const t = e.target.closest("[data-ctab]"); if (t) cookiesTab(t.dataset.ctab); });
+  $("#cookies-apply").onclick = applyCookies;
+  $("#cookies-file").addEventListener("change", async (e) => { const f = e.target.files[0]; if (f) $("#cookies-text").value = await readFile(f, true); e.target.value = ""; });
+  $("#cookies-copy").onclick = async () => { if (await copyText(exportedText)) toast("Cookies скопированы"); };
+  $("#cookies-save").onclick = async () => {
+    const one = S.profiles.find((p) => p.id === S.cookiesFor[0]);
+    const r = await call("save_text", `cookies-${(one?.name || "profile").replace(/[^\wа-яё -]/gi, "_")}.json`, exportedText);
+    if (!r.ok) toast(r.error, "err"); else if (!r.cancelled) toast(`Сохранено: ${r.path}`);
+  };
+  // extensions
+  $("#ext-file").addEventListener("change", (e) => addExtensions([...e.target.files]));
+  $("#btn-ext-folder").onclick = () => call("open_extensions_dir");
+  $("#ext-grid").addEventListener("click", async (e) => {
+    const card = e.target.closest("[data-ext]"); if (!card) return;
+    const id = card.dataset.ext;
+    if (e.target.closest("[data-ext-toggle]")) { await call("toggle_extension", id); return loadExtensions(); }
+    if (e.target.closest("[data-ext-del]") && await confirmBox("Удалить расширение?", "Оно перестанет подключаться к профилям.")) { await call("remove_extension", id); loadExtensions(); }
   });
   $("#profiles-body").addEventListener("dblclick", (e) => {
     const tr = e.target.closest("tr[data-id]");
@@ -455,6 +664,7 @@ function bind() {
       }
       return;
     }
+    if (a === "cookies") return openCookies([...S.selected], "import");
     menuAction(a, [...S.selected]);
   });
 
@@ -504,10 +714,15 @@ async function boot() {
   api = window.pywebview.api;
   const info = await call("app_info");
   $("#version").textContent = `v${info.version}`;
+  S.colors = info.colors;
+  $("#btn-data-dir").title = info.data_dir;
+  renderSetup(await call("setup_status"));
   await loadProfiles();
   S.proxies = await call("list_proxies");
   $("#cnt-proxies").textContent = S.proxies.length;
-  setInterval(pollState, 1000);
+  call("list_extensions").then((x) => { $("#cnt-ext").textContent = x.length; });
+  const loop = async () => { await pollState(); setTimeout(loop, document.hidden ? 4000 : 1000); };
+  loop();
 }
 hydrateIcons();
 bind();

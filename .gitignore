@@ -3,3 +3,9 @@ __pycache__/
 *.pyc
 profiles/
 proxies.json
+dist/
+build/
+settings.json
+extensions/
+app.log
+webview/

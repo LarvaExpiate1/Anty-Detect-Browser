@@ -18,14 +18,20 @@
     <nav>
       <a class="nav-item active" data-page="profiles"><span data-icon="users"></span>Профили<span class="nav-count" id="cnt-profiles">0</span></a>
       <a class="nav-item" data-page="proxies"><span data-icon="globe"></span>Прокси<span class="nav-count" id="cnt-proxies">0</span></a>
+      <a class="nav-item" data-page="extensions"><span data-icon="puzzle"></span>Расширения<span class="nav-count" id="cnt-ext">0</span></a>
     </nav>
     <div class="sidebar-foot">
-      <div class="running-pill"><span class="dot dot-green"></span>Запущено: <b id="cnt-running">0</b></div>
-      <div class="version" id="version">v0.0.0</div>
+      <div class="running-pill"><span class="dot dot-green"></span>Запущено: <b id="cnt-running">0</b>
+        <button class="mini-link" id="btn-stop-all" title="Остановить все" hidden>стоп все</button></div>
+      <div class="foot-row"><span class="version" id="version">v0.0.0</span><button class="mini-link" id="btn-data-dir">папка данных</button></div>
     </div>
   </aside>
 
   <main class="main">
+    <div class="setup-banner" id="setup-banner" hidden>
+      <span class="spinner" id="setup-spin"></span><span id="setup-text"></span>
+      <button class="btn btn-sm btn-ghost" id="setup-retry" hidden><span data-icon="refresh"></span>Повторить</button>
+    </div>
     <!-- ========== PROFILES ========== -->
     <section class="page" id="page-profiles">
       <header class="topbar">
@@ -35,7 +41,7 @@
         </div>
         <div class="top-actions">
           <label class="search"><span data-icon="search"></span><input id="search" placeholder="Поиск по названию, прокси, тегам…"></label>
-          <button class="btn btn-ghost" id="btn-import-top"><span data-icon="upload"></span>Импорт прокси</button>
+          <button class="btn btn-ghost" id="btn-import-top"><span data-icon="upload"></span>Импорт</button>
           <button class="btn btn-primary" id="btn-new"><span data-icon="plus"></span>Создать профиль</button>
         </div>
       </header>
@@ -44,7 +50,9 @@
         <table class="table" id="profiles-table">
           <thead><tr>
             <th class="col-check"><label class="check"><input type="checkbox" id="check-all"><span></span></label></th>
-            <th>Название</th><th>Статус</th><th>Прокси</th><th>Заметка</th><th class="col-actions"></th>
+            <th class="sortable" data-sort="name">Название</th><th class="sortable" data-sort="state">Статус</th>
+            <th class="sortable" data-sort="proxy">Прокси</th><th class="sortable" data-sort="last_launch">Запуск</th>
+            <th>Заметка</th><th class="col-actions"></th>
           </tr></thead>
           <tbody id="profiles-body"></tbody>
         </table>
@@ -88,6 +96,25 @@
         </div>
       </div>
     </section>
+    <!-- ========== EXTENSIONS ========== -->
+    <section class="page" id="page-extensions" hidden>
+      <header class="topbar">
+        <div>
+          <h1>Расширения</h1>
+          <p class="subtitle">Расширения Firefox (.xpi). Включённые подключаются ко всем профилям, где разрешены расширения</p>
+        </div>
+        <div class="top-actions">
+          <button class="btn btn-ghost" id="btn-ext-folder"><span data-icon="folder"></span>Папка</button>
+          <label class="btn btn-primary"><span data-icon="plus"></span>Добавить .xpi<input type="file" id="ext-file" accept=".xpi,.zip" multiple hidden></label>
+        </div>
+      </header>
+      <div class="ext-grid" id="ext-grid"></div>
+      <div class="empty" id="ext-empty" hidden>
+        <div class="empty-icon"><span data-icon="puzzle"></span></div>
+        <h3>Расширений нет</h3>
+        <p>Скачайте расширение с addons.mozilla.org: правой кнопкой по «Добавить в Firefox», затем «Сохранить ссылку как…». Получится файл .xpi, добавьте его сюда</p>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -115,6 +142,7 @@
       <div class="tab-pane" data-pane="main">
         <label class="field"><span>Название</span><input name="name" placeholder="Например: GitHub — тест 1" required></label>
         <label class="field"><span>Теги</span><input name="tags" placeholder="через запятую: github, работа"></label>
+        <div class="field"><span>Цвет метки</span><div class="colors" id="colors"></div></div>
         <label class="field"><span>Стартовая страница</span><input name="start_url" placeholder="https://github.com"></label>
         <label class="field"><span>Заметка</span><textarea name="notes" rows="4" placeholder="Любая информация о профиле"></textarea></label>
       </div>
@@ -138,6 +166,8 @@
           <label class="field"><span>Прокси</span><input id="proxy-input" placeholder="host:port:user:pass"></label>
           <p class="hint">Форматы: <code>host:port</code> · <code>host:port:user:pass</code> · <code>user:pass@host:port</code> · <code>socks5://user:pass@host:port</code></p>
         </div>
+        <label class="field" id="change-ip-row" hidden><span>Ссылка смены IP <small class="faint">(для мобильных прокси, необязательно)</small></span>
+          <input name="change_ip_url" placeholder="https://provider.com/api/changeip?key=…"></label>
         <div id="proxy-check-row" hidden>
           <button type="button" class="btn btn-ghost" id="btn-test-proxy"><span data-icon="activity"></span>Проверить соединение</button>
           <div class="proxy-result" id="proxy-result"></div>
@@ -158,6 +188,9 @@
       <div class="tab-pane" data-pane="adv" hidden>
         <label class="toggle-row"><div><b>Подстройка под IP</b><small>Часовой пояс, геолокация и язык по IP прокси</small></div><span class="toggle"><input type="checkbox" name="geoip"><i></i></span></label>
         <label class="toggle-row"><div><b>Отключить WebRTC</b><small>Полностью. Обычно не нужно: WebRTC и так показывает IP прокси</small></div><span class="toggle"><input type="checkbox" name="block_webrtc"><i></i></span></label>
+        <label class="toggle-row"><div><b>Восстанавливать вкладки</b><small>Открывать сайты, которые были открыты при закрытии <span id="tabs-info"></span></small></div><span class="toggle"><input type="checkbox" name="restore_tabs"><i></i></span></label>
+        <label class="toggle-row"><div><b>Расширения</b><small>Подключать включённые расширения со страницы «Расширения»</small></div><span class="toggle"><input type="checkbox" name="use_extensions"><i></i></span></label>
+        <label class="toggle-row"><div><b>Экономия памяти</b><small>Меньше процессов и кэша: удобно, когда открыто много профилей</small></div><span class="toggle"><input type="checkbox" name="economy"><i></i></span></label>
         <label class="toggle-row"><div><b>Не загружать картинки</b><small>Экономия трафика прокси</small></div><span class="toggle"><input type="checkbox" name="block_images"><i></i></span></label>
         <label class="field"><span>Язык браузера</span><input name="locale" placeholder="Пусто = по IP прокси. Например: en-US, en"></label>
       </div>
@@ -172,8 +205,18 @@
 <!-- modal: import proxies -->
 <div class="overlay center" id="import-overlay" hidden>
   <div class="modal">
-    <div class="drawer-head"><h2>Добавить прокси</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
-    <div class="modal-body">
+    <div class="drawer-head"><h2>Импорт</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
+    <div class="tabs" id="import-tabs">
+      <button class="tab active" data-itab="proxies">Список прокси</button>
+      <button class="tab" data-itab="profile">Профиль из файла</button>
+    </div>
+    <div class="modal-body" data-ipane="profile" hidden>
+      <label class="dropzone" id="profile-drop">
+        <span data-icon="upload"></span><b>Выберите файл экспорта профиля</b><small>.antyprofile.zip: настройки, отпечаток, cookies и вкладки</small>
+        <input type="file" id="profile-file" accept=".zip" hidden>
+      </label>
+    </div>
+    <div class="modal-body" data-ipane="proxies">
       <div class="field"><span>Тип по умолчанию (если не указан в строке)</span>
         <div class="segmented small" id="import-type">
           <button type="button" data-type="http" class="active">HTTP</button>
@@ -188,7 +231,29 @@
     </div>
     <div class="drawer-foot">
       <button class="btn btn-ghost" data-close>Отмена</button>
-      <button class="btn btn-primary" id="btn-import"><span data-icon="check"></span>Добавить</button>
+      <button class="btn btn-primary" id="btn-import" data-ipane="proxies"><span data-icon="check"></span>Добавить</button>
+    </div>
+  </div>
+</div>
+
+<!-- modal: cookies -->
+<div class="overlay center" id="cookies-overlay" hidden>
+  <div class="modal">
+    <div class="drawer-head"><h2 id="cookies-title">Cookies</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
+    <div class="tabs" id="cookies-tabs">
+      <button class="tab active" data-ctab="import">Импорт</button>
+      <button class="tab" data-ctab="export">Экспорт</button>
+    </div>
+    <div class="modal-body">
+      <p class="hint" id="cookies-hint"></p>
+      <textarea class="code-area" id="cookies-text" rows="12" spellcheck="false"></textarea>
+    </div>
+    <div class="drawer-foot">
+      <label class="btn btn-ghost" id="cookies-file-btn"><span data-icon="folder"></span>Из файла<input type="file" id="cookies-file" accept=".json,.txt" hidden></label>
+      <button class="btn btn-ghost" id="cookies-copy" hidden><span data-icon="copy"></span>Копировать</button>
+      <button class="btn btn-ghost" id="cookies-save" hidden><span data-icon="download"></span>Сохранить в файл</button>
+      <span class="grow"></span>
+      <button class="btn btn-primary" id="cookies-apply"><span data-icon="check"></span>Импортировать</button>
     </div>
   </div>
 </div>

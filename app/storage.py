@@ -1,18 +1,38 @@
-"""Profiles on disk: profiles/<id>/profile.json, fingerprint.json and browser/ (cookies, storage)."""
+"""Profiles on disk (profiles/<id>/profile.json, fingerprint.json, browser/), cached in memory."""
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import tempfile
+import threading
 import uuid
-from dataclasses import asdict, dataclass, field
+import zipfile
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-PROFILES_DIR = BASE_DIR / "profiles"
+from . import paths
 
 OS_CHOICES = ["windows", "macos", "linux"]
+COLORS = ["", "#6b7bff", "#2fcf7a", "#ffb547", "#ff5d6c", "#b06cff", "#40beff", "#ff7ac6"]
+# Firefox cache folders: not worth exporting
+_SKIP_EXPORT = {"cache2", "startupCache", "thumbnails", "crashes", "minidumps", "shader-cache",
+                "safebrowsing", "datareporting", "saved-telemetry-pings"}
+
+
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _write_json(path: Path, data: Any, indent: Optional[int] = 2) -> None:
+    """Atomic write: a crash mid-save never leaves a half-written file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=indent)
+    os.replace(tmp, path)
 
 
 @dataclass
@@ -20,22 +40,31 @@ class Profile:
     name: str
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     os: str = "windows"
-    proxy: str = ""              # e.g. socks5://user:pass@1.2.3.4:1080 (empty = no proxy)
+    proxy: str = ""              # socks5://user:pass@1.2.3.4:1080 (empty = direct)
+    change_ip_url: str = ""      # mobile proxies: URL that rotates the exit IP
     start_url: str = ""
     notes: str = ""
     tags: List[str] = field(default_factory=list)
-    locale: str = ""             # empty = auto by proxy IP
-    geoip: bool = True           # timezone/geolocation/locale from the exit IP
-    block_webrtc: bool = False   # off: WebRTC shows the proxy IP instead (Camoufox spoofs it)
+    color: str = ""
+    pinned: bool = False
+    locale: str = ""             # empty = from the proxy IP
+    geoip: bool = True
+    block_webrtc: bool = False
     block_images: bool = False
+    restore_tabs: bool = True
+    use_extensions: bool = True
+    economy: bool = False        # fewer content processes, smaller caches
+    saved_tabs: List[str] = field(default_factory=list)
+    launches: int = 0
+    last_launch: str = ""
     last_ip: str = ""
     last_country: str = ""
-    created: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+    created: str = field(default_factory=_now)
 
     # ---- paths ----
     @property
     def dir(self) -> Path:
-        return PROFILES_DIR / self.id
+        return paths.PROFILES_DIR / self.id
 
     @property
     def browser_dir(self) -> Path:
@@ -44,6 +73,10 @@ class Profile:
     @property
     def fingerprint_path(self) -> Path:
         return self.dir / "fingerprint.json"
+
+    @property
+    def cookies_import_path(self) -> Path:
+        return self.dir / "cookies_import.json"
 
     # ---- fingerprint ----
     def load_fingerprint(self) -> Dict[str, Any]:
@@ -54,21 +87,7 @@ class Profile:
     def regenerate_fingerprint(self) -> None:
         from camoufox.fingerprints import generate_fingerprint
 
-        self.dir.mkdir(parents=True, exist_ok=True)
-        fp = generate_fingerprint(os=self.os)
-        self.fingerprint_path.write_text(json.dumps(fp), encoding="utf-8")
-
-    def fingerprint_summary(self) -> str:
-        try:
-            fp = self.load_fingerprint()
-        except Exception as exc:  # noqa: BLE001
-            return f"ошибка: {exc}"
-        nav, scr = fp.get("navigator", {}), fp.get("screen", {})
-        gpu = (fp.get("gpu") or fp.get("webgl") or {})
-        renderer = gpu.get("renderer") or gpu.get("unmaskedRenderer") or ""
-        return (f"{nav.get('userAgent', '?')}\n"
-                f"Экран: {scr.get('width')}x{scr.get('height')}  "
-                f"Ядер: {nav.get('hardwareConcurrency')}  {renderer}")
+        _write_json(self.fingerprint_path, generate_fingerprint(os=self.os), indent=None)
 
     def fingerprint_info(self) -> Dict[str, Any]:
         try:
@@ -84,91 +103,149 @@ class Profile:
             "screen": f"{scr.get('width')}×{scr.get('height')}",
             "cores": num(nav.get("hardwareConcurrency")),
             "memory": num(nav.get("deviceMemory")),
-            "gpuVendor": gpu.get("vendor") or gpu.get("unmaskedVendor") or "",
             "gpu": gpu.get("renderer") or gpu.get("unmaskedRenderer") or "",
             "fonts": len(fp.get("allFonts") or []),
         }
 
 
-class ProfileStore:
-    def __init__(self, root: Path = PROFILES_DIR):
-        self.root = root
-        self.root.mkdir(parents=True, exist_ok=True)
+_FIELDS = {f.name for f in fields(Profile)}
 
-    def all(self) -> List[Profile]:
-        out = []
+
+def profile_from_dict(data: Dict[str, Any]) -> Profile:
+    return Profile(**{k: v for k, v in data.items() if k in _FIELDS})
+
+
+class ProfileStore:
+    """All profiles are read once and kept in memory; every change is written through."""
+
+    def __init__(self, root: Optional[Path] = None):
+        self.root = root or paths.PROFILES_DIR
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._cache: Dict[str, Profile] = {}
         for p in sorted(self.root.glob("*/profile.json")):
             try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-                known = Profile.__dataclass_fields__
-                out.append(Profile(**{k: v for k, v in data.items() if k in known}))
-            except Exception:  # noqa: BLE001  (skip broken profile)
+                pr = profile_from_dict(json.loads(p.read_text(encoding="utf-8")))
+                self._cache[pr.id] = pr
+            except Exception:  # noqa: BLE001  (skip a broken profile)
                 continue
-        out.sort(key=lambda pr: (pr.created, pr.name))
-        return out
+
+    def all(self) -> List[Profile]:
+        with self._lock:
+            return sorted(self._cache.values(), key=lambda pr: (pr.created, pr.name))
 
     def get(self, pid: str) -> Optional[Profile]:
-        return next((p for p in self.all() if p.id == pid), None)
+        return self._cache.get(pid)
 
     def save(self, profile: Profile) -> None:
-        profile.dir.mkdir(parents=True, exist_ok=True)
-        (profile.dir / "profile.json").write_text(
-            json.dumps(asdict(profile), ensure_ascii=False, indent=2), encoding="utf-8")
+        with self._lock:
+            self._cache[profile.id] = profile
+            _write_json(profile.dir / "profile.json", asdict(profile))
 
     def create(self, profile: Profile) -> Profile:
-        self.save(profile)
         profile.regenerate_fingerprint()
+        self.save(profile)
         return profile
 
     def delete(self, profile: Profile) -> None:
+        with self._lock:
+            self._cache.pop(profile.id, None)
         shutil.rmtree(profile.dir, ignore_errors=True)
 
     def clone(self, profile: Profile) -> Profile:
         data = asdict(profile)
-        for k in ("id", "created", "last_ip", "last_country"):
+        for k in ("id", "created", "last_ip", "last_country", "saved_tabs", "launches", "last_launch"):
             data.pop(k)
         data["name"] = profile.name + " (копия)"
-        return self.create(Profile(**data))  # new fingerprint, empty cookies
+        data["pinned"] = False
+        return self.create(profile_from_dict(data))  # new fingerprint, empty cookies
+
+    # ---- whole-profile transfer ----
+    def export_zip(self, profile: Profile, dest: Path) -> None:
+        with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            for f in profile.dir.rglob("*"):
+                rel = f.relative_to(profile.dir)
+                if f.is_dir() or any(part in _SKIP_EXPORT for part in rel.parts):
+                    continue
+                if f.name in ("parent.lock", "lock", ".parentlock"):
+                    continue
+                z.write(f, rel.as_posix())
+
+    def import_zip(self, src: Path) -> Profile:
+        with zipfile.ZipFile(src) as z:
+            meta = json.loads(z.read("profile.json").decode("utf-8"))
+            pr = profile_from_dict(meta)
+            pr.id = uuid.uuid4().hex[:12]
+            if self.get(meta.get("id", "")):
+                pr.name += " (импорт)"
+            pr.dir.mkdir(parents=True)
+            root = pr.dir.resolve()
+            for info in z.infolist():
+                target = (pr.dir / info.filename).resolve()
+                if root not in target.parents and target != root:  # zip-slip guard
+                    continue
+                z.extract(info, pr.dir)
+        self.save(pr)
+        return pr
 
 
 # ----------------------------------------------------------------- saved proxies
-PROXIES_FILE = BASE_DIR / "proxies.json"
-
-
 class ProxyStore:
     """Saved proxy list (proxies.json). Profiles keep their own copy of the proxy string."""
 
-    def __init__(self, path: Path = PROXIES_FILE):
-        self.path = path
+    def __init__(self, path: Optional[Path] = None):
+        self.path = path or paths.PROXIES_FILE
+        self._lock = threading.RLock()
+        try:
+            self._items: List[Dict[str, Any]] = json.loads(self.path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            self._items = []
 
     def all(self) -> List[Dict[str, Any]]:
-        if not self.path.exists():
-            return []
-        try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001
-            return []
+        with self._lock:
+            return [dict(it) for it in self._items]
 
-    def _write(self, items: List[Dict[str, Any]]) -> None:
-        self.path.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+    def _flush(self) -> None:
+        _write_json(self.path, self._items)
 
     def add(self, url: str, name: str = "") -> Dict[str, Any]:
-        items = self.all()
-        for it in items:
-            if it["url"] == url:
-                return it
-        item = {"id": uuid.uuid4().hex[:10], "name": name, "url": url,
-                "ip": "", "country": "", "timezone": "", "status": "", "checked": ""}
-        items.append(item)
-        self._write(items)
-        return item
+        with self._lock:
+            for it in self._items:
+                if it["url"] == url:
+                    return dict(it)
+            item = {"id": uuid.uuid4().hex[:10], "name": name, "url": url,
+                    "ip": "", "country": "", "timezone": "", "status": "", "checked": ""}
+            self._items.append(item)
+            self._flush()
+            return dict(item)
 
-    def update(self, pid: str, **fields: Any) -> None:
-        items = self.all()
-        for it in items:
-            if it["id"] == pid:
-                it.update(fields)
-        self._write(items)
+    def update(self, pid: str, **values: Any) -> None:
+        with self._lock:
+            for it in self._items:
+                if it["id"] == pid:
+                    it.update(values)
+            self._flush()
 
     def delete(self, ids: List[str]) -> None:
-        self._write([it for it in self.all() if it["id"] not in ids])
+        with self._lock:
+            self._items = [it for it in self._items if it["id"] not in ids]
+            self._flush()
+
+
+# ----------------------------------------------------------------- settings
+class Settings:
+    DEFAULTS: Dict[str, Any] = {"disabled_extensions": []}
+
+    def __init__(self, path: Optional[Path] = None):
+        self.path = path or paths.SETTINGS_FILE
+        try:
+            self.data = {**self.DEFAULTS, **json.loads(self.path.read_text(encoding="utf-8"))}
+        except Exception:  # noqa: BLE001
+            self.data = dict(self.DEFAULTS)
+
+    def get(self, key: str) -> Any:
+        return self.data.get(key, self.DEFAULTS.get(key))
+
+    def set(self, key: str, value: Any) -> None:
+        self.data[key] = value
+        _write_json(self.path, self.data)
