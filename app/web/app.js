@@ -382,6 +382,10 @@ function openMenu(btn, id) {
     <button data-m="copyproxy" ${p.proxy ? "" : "hidden"}>${icon("copy")}Копировать прокси</button>
     <button data-m="folder">${icon("folder")}Открыть папку профиля</button>
     <hr><button data-m="delete" class="danger">${icon("trash")}Удалить</button>`;
+  if (S.operator) {
+    $$("button[data-m]", m).forEach((b) => { if (!OP_MENU.has(b.dataset.m)) b.remove(); });
+    $$("hr", m).forEach((h) => h.remove());
+  }
   m.hidden = false;
   const r = btn.getBoundingClientRect(), mh = m.offsetHeight, mw = m.offsetWidth;
   m.style.left = `${Math.max(8, r.right - mw)}px`;
@@ -485,7 +489,7 @@ function renderBulk() {
        <button class="btn btn-sm btn-ghost" data-bulk="folder_move">${icon("folder")}В папку</button>
        <button class="btn btn-sm btn-ghost" data-bulk="clone">${icon("copy")}Клонировать</button>
        <button class="btn btn-sm btn-ghost" data-bulk="regen">${icon("refresh")}Отпечаток</button>
-       <button class="btn btn-sm btn-stop" style="min-width:0" data-bulk="delete">${icon("trash")}Удалить</button>`
+       <button class="btn btn-sm btn-stop" style="min-width:0" data-bulk="delete">${icon("trash")}Удалить</button>`.replace(S.operator ? /<button[^>]*data-bulk="(bedit|folder_move|clone|regen|delete|cookies)"[\s\S]*?<\/button>/g : /$^/, "")
     : `<button class="btn btn-sm btn-ghost" data-bulk="pxcheck">${icon("activity")}Проверить</button>
        <button class="btn btn-sm btn-stop" style="min-width:0" data-bulk="pxdelete">${icon("trash")}Удалить</button>`;
 }
@@ -580,6 +584,7 @@ async function renderFp() {
 
 async function openDrawer(id = null, tab = "main", preset = null) {
   closeMenu();
+  if (S.operator) { if (!id) { toast("Режим оператора: создавать профили может администратор", "info"); return; } tab = "journal"; }
   S.editing = id;
   const p = S.profiles.find((x) => x.id === id) || { name: "", tags: [], folder: S.folder || "", start_url: "", notes: "", locale: "", geoip: true, block_webrtc: false,
     block_images: false, os: "windows", proxy: "", change_ip_url: "", color: "", restore_tabs: true, use_extensions: true, economy: false, tabs: 0, fields: {},
@@ -595,6 +600,7 @@ async function openDrawer(id = null, tab = "main", preset = null) {
   f.locale.value = p.locale; f.geoip.checked = p.geoip; f.block_webrtc.checked = p.block_webrtc; f.block_images.checked = p.block_images;
   f.change_ip_url.value = p.change_ip_url || ""; f.restore_tabs.checked = p.restore_tabs; f.use_extensions.checked = p.use_extensions; f.economy.checked = p.economy;
   f.login.value = p.login || ""; f.password.value = p.password || ""; f.password.type = "password"; f.totp.value = p.totp || "";
+  f.cookies.value = ""; $("#ck-info").textContent = id ? "Вставленные cookies добавятся к уже сохранённым" : "";
   fillStatusSelect($("#f-status"), p.status || "");
   $("#tab-journal").hidden = !id;
   if (id) loadJournal(id);
@@ -640,6 +646,7 @@ function formData() {
     restore_tabs: f.restore_tabs.checked, use_extensions: f.use_extensions.checked, economy: f.economy.checked,
     fp: collectFp(), status: f.status.value, login: f.login.value.trim(), password: f.password.value, totp: f.totp.value.trim(),
     fields: collectCf(), ...rotationData(), engine: S.form.engine || "camoufox",
+    ...(f.cookies.value.trim() ? { cookies: f.cookies.value.trim() } : {}),
   };
 }
 async function saveProfile() {
@@ -652,7 +659,7 @@ async function saveProfile() {
   try {
     const r = S.editing ? await call("update_profile", S.editing, data) : await call("create_profile", data);
     if (!r.ok) { toast(r.error, "err"); return; }
-    toast(S.editing ? "Профиль сохранён" : "Профиль создан");
+    toast((S.editing ? "Профиль сохранён" : "Профиль создан") + (r.cookies ? ` · cookies: ${r.cookies}` : data.cookies && S.editing ? " · cookies добавлены" : ""));
     closeOverlays();
     await loadProfiles();
   } finally { btn.disabled = false; btn.innerHTML = old; }
@@ -914,7 +921,7 @@ function fmtSize(b) { return b > 1048576 ? `${(b / 1048576).toFixed(1)} МБ` : 
 async function loadSettings() {
   const st = S.settings = await call("get_settings");
   S.fields = st.custom_fields || []; S.templates = st.templates || [];
-  renderCfEdit(S.fields); renderTplList();
+  renderCfEdit(S.fields); renderTplList(); loadTeam();
   chromiumInfo(true).then((i) => { const b = i.browsers || []; $("#chromium-found").textContent = b.length ? `Найден: ${b.map((x) => `${x.name} ${x.version.split(".")[0]}`).join(", ")}` : "Chrome или Edge не найден"; });
   $("#search-engine").innerHTML = (st.search_engines || []).map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
   $$("[data-set]").forEach((el) => {
@@ -1372,7 +1379,7 @@ function renderTelegram(t) {
 async function loadJournal(id) {
   const list = await call("journal", id);
   $("#journal").innerHTML = list.map((e) => `<div class="jitem ${e.kind}">${icon(JOURNAL_ICON[e.kind] || "info")}
-    <div class="grow"><div>${esc(e.text)}</div><small class="faint">${esc(new Date(e.t).toLocaleString("ru-RU"))}</small></div></div>`).join("")
+    <div class="grow"><div>${esc(e.text)}</div><small class="faint">${esc(new Date(e.t).toLocaleString("ru-RU"))}${e.by ? ` · <span translate="no">${esc(e.by)}</span>` : ""}</small></div></div>`).join("")
     || `<p class="muted small">Записей пока нет: здесь появятся запуски, IP, изменения и ошибки</p>`;
 }
 async function copyTotp(id) {
@@ -1758,6 +1765,7 @@ function bind() {
   });
   bindV10();
   bindV11();
+  bindV13();
   $("#btn-stop-all").onclick = async () => { await call("stop_all"); toast("Останавливаю все профили", "info"); };
   $("#btn-data-dir").onclick = () => call("open_data_dir");
   $("#setup-retry").onclick = () => call("retry_setup");
@@ -2068,7 +2076,7 @@ function bind() {
 }
 
 /* ---------------------------------------------------------------- boot */
-const UI_VERSION = "1.2.0";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
+const UI_VERSION = "1.3.0";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
 /* ---------------------------------------------------------------- 1.0: custom fields, templates, table import */
 async function loadMeta() {
   [S.fields, S.templates] = await Promise.all([call("list_custom_fields"), call("list_templates")]);
@@ -2422,6 +2430,60 @@ function setEngine(eng) {
   renderEngine(); renderFp();
 }
 
+/* ---------------------------------------------------------------- 1.3: team work */
+const OP_MENU = new Set(["check", "checkfp", "script", "warmup", "status", "journal", "copylogin", "totp", "changeip"]);
+function applyOperator(on) {
+  S.operator = !!on;
+  document.body.classList.toggle("operator", S.operator);
+  $("#op-pill").hidden = !S.operator;
+  if (S.operator && ["settings", "extensions"].includes(S.page)) showPage("profiles");
+  renderBulk();
+}
+async function loadTeam() {
+  const t = await call("team_state");
+  $("#tm-user").value = t.user || "";
+  $("#tm-lock").checked = !!t.lock;
+  $("#tm-state").innerHTML = !t.sync ? `${icon("info")} Сначала настройте синхронизацию между ПК выше: занятость профилей хранится там.`
+    : t.active ? `${icon("check")} Работает: ПК <b translate="no">${esc(t.device)}</b>${t.held ? `, открыто здесь: ${t.held}` : ""}` : `Отметка занятости выключена`;
+  $("#tm-pass-label").textContent = t.operator_password ? "Пароль администратора" : "Придумайте пароль администратора";
+  $("#tm-chpass").hidden = !t.operator_password;
+  $("#tm-new-f").hidden = true;
+}
+async function operatorExit() {
+  const pw = await promptBox("Выход из режима оператора", "Введите пароль администратора", "", "Выйти", "password");
+  if (pw === null || pw === undefined) return;
+  const r = await call("operator_exit", pw);
+  if (!r.ok) { toast(r.error, "err"); return; }
+  applyOperator(false); toast("Режим оператора выключен"); loadProfiles();
+}
+
+function bindV13() {
+  $("#ck-file").onclick = () => $("#ck-input").click();
+  $("#ck-input").onchange = async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    $("#profile-form").cookies.value = await file.text();
+    $("#ck-info").textContent = `Файл: ${file.name}`;
+    e.target.value = "";
+  };
+  $("#op-pill").onclick = operatorExit;
+  $("#tm-save").onclick = async () => {
+    const r = await call("team_save", { user: $("#tm-user").value, lock: $("#tm-lock").checked });
+    if (r.ok) { toast("Сохранено"); loadTeam(); }
+  };
+  $("#tm-operator").onclick = async () => {
+    const r = await call("operator_enter", $("#tm-pass").value);
+    if (!r.ok) { toast(r.error, "err"); $("#tm-pass").focus(); return; }
+    $("#tm-pass").value = "";
+    applyOperator(true); toast("Режим оператора включён. Выйти: кнопка внизу слева"); loadProfiles();
+  };
+  $("#tm-chpass").onclick = async () => {
+    if ($("#tm-new-f").hidden) { $("#tm-new-f").hidden = false; $("#tm-pass-label").textContent = "Текущий пароль"; $("#tm-pass").focus(); return; }
+    const r = await call("operator_password", $("#tm-pass").value, $("#tm-new").value);
+    if (!r.ok) { toast(r.error, "err"); return; }
+    $("#tm-pass").value = ""; $("#tm-new").value = ""; toast(r.password ? "Пароль администратора изменён" : "Пароль администратора убран"); loadTeam();
+  };
+}
+
 function bindV11() {
   $("#engine-cards").addEventListener("click", (e) => { const b = e.target.closest("[data-engine]"); if (b) setEngine(b.dataset.engine); });
   ["rot-mode", "rot-pool", "rot-country"].forEach((id) => $(`#${id}`).addEventListener(id === "rot-country" ? "input" : "change",
@@ -2479,7 +2541,7 @@ async function bootUnlocked() {
   if (!S.statuses.length) S.statuses = (await call("get_settings")).statuses || [];
   await loadMeta();
   renderSetup(await call("setup_status"));
-  call("get_settings").then((st) => { $("#btn-lock").hidden = !st.password_set; renderUpdate(st.update); });
+  call("get_settings").then((st) => { $("#btn-lock").hidden = !st.password_set; renderUpdate(st.update); applyOperator(st.team?.operator); });
   await loadProfiles();
   S.proxies = await call("list_proxies");
   $("#cnt-proxies").textContent = S.proxies.length;

@@ -27,6 +27,7 @@ from .launcher import Launcher
 from .localapi import LocalApiServer
 from .proxy import check_proxy, parse_proxy
 from .setup import SEARCH_ENGINES, BrowserSetup, apply_search_engine
+from . import storage as storage_mod
 from .storage import COLORS, OS_CHOICES, Profile, ProfileStore, ProxyStore, Settings, profile_from_dict
 from .updater import Updater
 
@@ -86,12 +87,52 @@ def _proxy_info(url: str) -> Optional[Dict[str, Any]]:
         return {"scheme": "?", "host": url, "port": 0, "auth": False}
 
 
+# operator mode (team work): what an operator may still do. Everything else is refused, and
+# passwords, 2FA keys and proxy logins are hidden from them.
+OPERATOR_ALLOWED = {
+    "app_info", "lock_now", "setup_status", "list_profiles", "get_state", "fp_defaults", "list_gpus", "fingerprint",
+    "set_status", "toggle_pin", "totp_code", "journal", "launch", "rotation_pool_size", "chromium_browsers",
+    "chromium_fingerprint", "profile_thumb", "dashboard", "queue_info", "stop", "stop_all", "list_scripts", "run_script",
+    "warmup_profiles", "arrange_windows", "list_scenarios", "scenario_types", "run_scenario", "record_state",
+    "sync_start", "sync_align", "sync_stop", "list_custom_fields", "list_templates", "list_tasks", "open_check_sites",
+    "check_profiles", "change_ip", "list_proxies", "check_proxies", "list_proxy_sources", "fp_check", "fp_report",
+    "profile_extra", "cloud_settings", "cloud_sync_now", "tg_status", "list_extensions", "get_settings", "read_log",
+    "check_updates", "open_url", "update_profile", "bulk_update", "set_settings", "operator_state", "operator_exit",
+    "team_state", "test_proxy",
+}
+OPERATOR_EDIT = {"status", "notes", "fields", "tags", "color", "pinned"}   # profile fields an operator may change
+OPERATOR_SETTINGS = {"theme", "language"}
+
+
+def _operator_refuses(name: str, args: tuple) -> str:
+    if name not in OPERATOR_ALLOWED:
+        return "Режим оператора: это действие доступно только администратору"
+    keys: set = set()
+    if name == "update_profile" and len(args) > 1 and isinstance(args[1], dict):
+        keys = set(args[1]) - OPERATOR_EDIT
+    elif name == "bulk_update" and len(args) > 1 and isinstance(args[1], dict):
+        keys = set(args[1]) - OPERATOR_EDIT - {"tags_mode"}
+    elif name == "set_settings" and args and isinstance(args[0], dict):
+        keys = set(args[0]) - OPERATOR_SETTINGS
+    return "Режим оператора: можно менять только статус, заметку, теги и свои поля" if keys else ""
+
+
+def _hide_auth(url: str) -> str:
+    """socks5://user:pass@host:port -> socks5://host:port (for operators)."""
+    return re.sub(r"(^[a-z0-9]+://)?[^@/\s]*@", lambda m: m.group(1) or "", url or "")
+
+
 def _guard(fn):
-    """Refuse calls while the app is locked with a password."""
+    """Refuse calls while the app is locked with a password, and admin-only calls in operator mode."""
     @functools.wraps(fn)
     def wrapper(self, *args, **kwargs):
-        if not self._unlocked and not getattr(self._trusted, "ok", False):
+        trusted = getattr(self._trusted, "ok", False)
+        if not self._unlocked and not trusted:
             raise PermissionError("Приложение заблокировано: введите пароль")
+        if not trusted and self._settings.get("operator_mode"):
+            err = _operator_refuses(fn.__name__, args)
+            if err:
+                raise PermissionError(err)
         return fn(self, *args, **kwargs)
 
     wrapper.__signature__ = inspect.signature(fn)  # pywebview reads the parameter names
@@ -147,6 +188,10 @@ class Api:
         self._cloud: Dict[str, Any] = {"busy": False, "message": "", "error": "", "stats": None}
         self._cloud_lock = threading.Lock()
         threading.Thread(target=self._cloud_loop, daemon=True, name="cloud-sync").start()
+        self._locks = cloudsync.Locks(self._settings)
+        self._held: set = set()          # profiles this PC has marked as "in use" in the shared storage
+        threading.Thread(target=self._team_loop, daemon=True, name="team-locks").start()
+        storage_mod.ACTOR = self._actor()
         threading.Thread(target=self._sources_loop, daemon=True, name="proxy-sources").start()
         try:
             scripts.ensure_example()
@@ -211,6 +256,9 @@ class Api:
             self._profiles.save(p)
 
     def _on_exit(self, pid: str, tabs: List[str]) -> None:
+        if pid in self._held:
+            self._held.discard(pid)
+            self._pool.submit(self._team_release, pid)
         s = self._launcher.sessions.get(pid)
         used = s.traffic if s else 0
         if p0 := self._profiles.get(pid):
@@ -376,6 +424,8 @@ class Api:
                         "checking" if st.startswith(("проверка", "смена IP")) else "idle"),
                  status_text=st)
         d.pop("saved_tabs")
+        if self._settings.get("operator_mode") and not getattr(self._trusted, "ok", False):
+            d.update(password="", totp="", proxy=_hide_auth(d["proxy"]), change_ip_url="•" if d["change_ip_url"] else "")
         return d
 
     def list_profiles(self) -> List[Dict[str, Any]]:
@@ -464,15 +514,41 @@ class Api:
             if not d.get("name"):
                 return _err("Введите название профиля")
             fpconfig.check_gpu(fpconfig.normalize(d.get("fp")), d.get("os") or "windows")
+            jar = self._parse_cookie_field(data)
             p = self._profiles.create(Profile(**d))
             if p.proxy:
                 self._proxies.add(p.proxy)
-            return _ok(profile=self._profile_json(p))
+            if jar:
+                cookies.queue_import(p.cookies_import_path, jar)
+                p.log_event("cookies", f"Импорт cookies при создании: {len(jar)}")
+            return _ok(profile=self._profile_json(p), cookies=len(jar))
         except Exception as exc:  # noqa: BLE001
             return _err(str(exc))
 
+    @staticmethod
+    def _parse_cookie_field(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Cookies pasted in the profile editor or sent to the REST API (JSON, Netscape or header text)."""
+        raw = data.get("cookies") if isinstance(data, dict) else None
+        if not raw:
+            return []
+        text = raw if isinstance(raw, str) else json.dumps(raw)
+        if not text.strip():
+            return []
+        try:
+            jar = cookies.parse_cookies(text)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"Не удалось разобрать cookies: {exc}") from None
+        if not jar:
+            raise ValueError("Cookies: в тексте не найдено ни одной cookie")
+        return jar
+
     def update_profile(self, pid: str, data: Dict[str, Any]) -> Dict[str, Any]:
         try:
+            jar = self._parse_cookie_field(data)
+            if jar and (p0 := self._profiles.get(pid)):
+                cookies.queue_import(p0.cookies_import_path, jar)
+                p0.log_event("cookies", f"Импорт cookies: {len(jar)}")
+            data = {k: v for k, v in (data or {}).items() if k != "cookies"}
             with self._lock:
                 p = self._profiles.get(pid)
                 if not p:
@@ -764,6 +840,13 @@ class Api:
         p = self._profiles.get(pid)
         if not p:
             return _err("Профиль не найден")
+        if self._launcher.is_running(pid):
+            r = self._api_command(pid, "cookies")
+            if r.get("ok"):
+                data = r.get("result") or []
+                return _ok(count=len(data), text=json.dumps(data, ensure_ascii=False, indent=2))
+        if p.engine == "chromium":
+            return _err("Cookies профиля Chromium выгружаются из открытого окна: запустите профиль")
         try:
             data = cookies.export_cookies(p.browser_dir)
             return _ok(count=len(data), text=json.dumps(data, ensure_ascii=False, indent=2))
@@ -816,6 +899,7 @@ class Api:
         if not self._launcher.launch(p, addons if p.use_extensions else [],
                                      thumbnails=bool(self._settings.get("thumbnails")),
                                      chromium_path=str(self._settings.get("chromium_path") or ""),
+                                     pre_launch=self._team_acquire if self._team_on() else None,
                                      check_proxy_first=bool(self._settings.get("check_proxy_before_launch")),
                                      headless=kw.get("headless", False), script=kw.get("script", ""),
                                      extra_urls=kw.get("urls"), scenario=kw.get("scenario"),
@@ -1749,7 +1833,9 @@ class Api:
         for p in self._profiles.all():
             if p.proxy:
                 used[p.proxy] = used.get(p.proxy, 0) + 1
-        return [{**it, **(_proxy_info(it["url"]) or {}), "profiles": used.get(it["url"], 0)}
+        hide = self._settings.get("operator_mode") and not getattr(self._trusted, "ok", False)
+        return [{**it, **(_proxy_info(it["url"]) or {}), "profiles": used.get(it["url"], 0),
+                 **({"url": _hide_auth(it["url"])} if hide else {})}
                 for it in self._proxies.all()]
 
     def import_proxies(self, text: str, default_type: str = "http",
@@ -2084,6 +2170,92 @@ class Api:
                 self._cloud.update(busy=True, message="Синхронизация по расписанию…", error="")
                 self._cloud_run()
 
+    # ------------------------------------------------------------ team work
+    def _team_on(self) -> bool:
+        g = self._settings.get
+        return bool(g("team_lock") and g("sync_kind") and g("sync_secret"))
+
+    def _actor(self) -> str:
+        user = (self._settings.get("team_user") or "").strip()
+        device = (self._settings.get("sync_device") or "") if self._settings.get("sync_kind") else ""
+        return " · ".join(x for x in (user, device) if x)
+
+    def _team_acquire(self, pid: str) -> str:
+        """Runs in the profile's thread before the browser starts: "" = go, else why not."""
+        try:
+            lock = self._locks.acquire(pid, self._settings.get("team_user") or "")
+        except Exception as exc:  # noqa: BLE001  storage unreachable: work goes on, but say so
+            self._log(pid, "sync", f"Не удалось отметить профиль как занятый в хранилище: {exc}"[:200])
+            return ""
+        if lock:
+            who = lock.get("device", "?") + (f" ({lock['user']})" if lock.get("user") else "")
+            since = (lock.get("since") or "")[11:16]
+            return f"профиль уже открыт на {who}" + (f" с {since}" if since else "")
+        self._held.add(pid)
+        return ""
+
+    def _team_release(self, pid: str) -> None:
+        try:
+            self._locks.release(pid)
+        except Exception:  # noqa: BLE001  the mark goes stale by itself
+            traceback.print_exc()
+
+    def _team_loop(self) -> None:
+        while True:
+            time.sleep(60)
+            held = [pid for pid in list(self._held) if self._launcher.is_running(pid)]
+            if not held or not self._team_on():
+                continue
+            try:
+                self._locks.refresh(held, self._settings.get("team_user") or "")
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+
+    def team_state(self) -> Dict[str, Any]:
+        g = self._settings.get
+        return _ok(sync=bool(g("sync_kind")), lock=bool(g("team_lock")), active=self._team_on(),
+                   user=g("team_user") or "", device=g("sync_device") or "", held=len(self._held),
+                   operator=bool(g("operator_mode")), operator_password=bool(g("operator_hash")))
+
+    def team_save(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        upd: Dict[str, Any] = {}
+        if "user" in data:
+            upd["team_user"] = str(data["user"] or "").strip()[:40]
+        if "lock" in data:
+            upd["team_lock"] = bool(data["lock"])
+        self._settings.update(**upd)
+        storage_mod.ACTOR = self._actor()
+        return self.team_state()
+
+    def operator_state(self) -> Dict[str, Any]:
+        return _ok(on=bool(self._settings.get("operator_mode")), password=bool(self._settings.get("operator_hash")))
+
+    def operator_enter(self, password: str = "") -> Dict[str, Any]:
+        """Switch to operator mode. The first time, the password given becomes the admin password."""
+        stored = self._settings.get("operator_hash") or ""
+        if not stored:
+            if len(password or "") < 4:
+                return _err("Задайте пароль администратора: не короче 4 символов")
+            self._settings.set("operator_hash", secure.hash_password(password))
+        self._settings.set("operator_mode", True)
+        return self.operator_state()
+
+    def operator_exit(self, password: str) -> Dict[str, Any]:
+        stored = self._settings.get("operator_hash") or ""
+        if stored and not secure.check_password(password or "", stored):
+            return _err("Неверный пароль администратора")
+        self._settings.set("operator_mode", False)
+        return self.operator_state()
+
+    def operator_password(self, old: str, new: str) -> Dict[str, Any]:
+        stored = self._settings.get("operator_hash") or ""
+        if stored and not secure.check_password(old or "", stored):
+            return _err("Неверный текущий пароль администратора")
+        if new and len(new) < 4:
+            return _err("Пароль администратора: не короче 4 символов")
+        self._settings.set("operator_hash", secure.hash_password(new) if new else "")
+        return self.operator_state()
+
     # ------------------------------------------------------------ telegram
     def tg_status(self) -> Dict[str, Any]:
         st = self._bot.status()
@@ -2275,7 +2447,9 @@ class Api:
                 "trash": ProfileStore.list_trash(), "telegram": self.tg_status(),
                 "master_encrypt": bool(self._settings.get("master_encrypt")), "master_supported": secure.master_supported(),
                 "cloud": self.cloud_settings(), "custom_fields": self.list_custom_fields(),
-                "templates": self.list_templates()}
+                "templates": self.list_templates(), "team": self.team_state(),
+                **({"api_token": "", "telegram": {}} if self._settings.get("operator_mode")
+                   and not getattr(self._trusted, "ok", False) else {})}
 
     def set_settings(self, data: Dict[str, Any]) -> Dict[str, Any]:
         clean: Dict[str, Any] = {}

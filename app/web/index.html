@@ -25,6 +25,7 @@
       <a class="nav-item" data-page="settings"><span data-icon="settings"></span>Настройки<span class="nav-dot" id="update-dot" hidden></span></a>
     </nav>
     <div class="sidebar-foot">
+      <button class="op-pill" id="op-pill" hidden title="Выйти из режима оператора"><span data-icon="shield"></span><span>Режим оператора</span><b>выйти</b></button>
       <div class="running-pill"><span class="dot dot-green"></span>Запущено: <b id="cnt-running">0</b>
         <button class="mini-link" id="btn-stop-all" title="Остановить все" hidden>стоп все</button></div>
       <div class="foot-row"><span class="version" id="version">v0.0.0</span><button class="mini-link" id="btn-logs">логи</button><button class="mini-link" id="btn-data-dir">папка данных</button><button class="mini-link" id="btn-lock" title="Заблокировать" hidden>🔒</button></div>
@@ -331,7 +332,7 @@
           <h3><span data-icon="sync"></span>Синхронизация между ПК</h3>
           <p class="muted small">Профили целиком (настройки, отпечаток, cookies, вход на сайты) через общую папку (сетевой диск, папка Dropbox
             или Яндекс Диска) или WebDAV (Nextcloud, Яндекс Диск, Synology). В хранилище всё зашифровано ключом синхронизации.
-            Не запускайте один профиль на двух ПК одновременно: при изменениях с двух сторон побеждает более новое.</p>
+            Открытый профиль помечается в хранилище как занятый, и другой ПК его не откроет, пока окно не закроют.</p>
           <label class="field"><span>Хранилище</span><select id="cl-kind"><option value="">выключена</option><option value="folder">общая папка</option><option value="webdav">WebDAV</option></select></label>
           <div id="cl-fields">
             <label class="field"><span id="cl-path-label">Папка</span><input id="cl-path" placeholder="D:\Dropbox\anty"></label>
@@ -352,6 +353,26 @@
           <div class="btn-row">
             <button class="btn btn-primary btn-sm" id="cl-save"><span data-icon="check"></span>Сохранить</button>
             <button class="btn btn-ghost btn-sm" id="cl-now"><span data-icon="sync"></span>Синхронизировать сейчас</button>
+          </div>
+        </div>
+
+        <div class="set-card" id="team-card">
+          <h3><span data-icon="users"></span>Командная работа</h3>
+          <p class="muted small">Для нескольких сотрудников на разных ПК с общей синхронизацией. В журнале профиля видно, кто и на каком ПК что сделал.</p>
+          <label class="field"><span>Ваше имя <small class="faint">(пишется в журнал профилей)</small></span><input id="tm-user" maxlength="40" placeholder="например, Анна"></label>
+          <label class="toggle-row"><div><b>Не открывать профиль на двух ПК сразу</b><small>Открытый профиль помечается в хранилище синхронизации. На другом ПК запуск откажет с подписью, где он открыт. Отметка снимается при закрытии окна или через 5 минут, если ПК пропал</small></div><span class="toggle"><input type="checkbox" id="tm-lock"><i></i></span></label>
+          <div class="tg-state small" id="tm-state"></div>
+          <h4 class="sub-h">Режим оператора</h4>
+          <p class="muted small">Для сотрудников: можно запускать профили, сценарии и прогрев, менять статус, заметку, теги и свои поля.
+            Нельзя удалять, редактировать, экспортировать и видеть пароли, ключи 2FA и логины прокси. Выйти можно только с паролем администратора.</p>
+          <div class="tm-pass-row" id="tm-pass-row">
+            <label class="field"><span id="tm-pass-label">Пароль администратора</span><input id="tm-pass" type="password" autocomplete="new-password"></label>
+            <label class="field" id="tm-new-f" hidden><span>Новый пароль <small class="faint">(пусто: убрать)</small></span><input id="tm-new" type="password" autocomplete="new-password"></label>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" id="tm-save"><span data-icon="check"></span>Сохранить</button>
+            <button class="btn btn-ghost btn-sm" id="tm-operator"><span data-icon="shield"></span>Включить режим оператора</button>
+            <button class="btn btn-ghost btn-sm" id="tm-chpass" hidden><span data-icon="key"></span>Сменить пароль</button>
           </div>
         </div>
 
@@ -529,6 +550,11 @@
           <button type="button" class="btn btn-ghost btn-sm" id="totp-copy"><span data-icon="copy"></span>Копировать код</button>
         </div>
         <p class="err-text small" id="totp-err" hidden></p>
+        <div class="field ck-field"><span>Cookies <small class="faint">(JSON, Netscape cookies.txt или строка name=value; добавятся при запуске)</small></span>
+          <textarea class="code-area" name="cookies" rows="4" spellcheck="false" placeholder='[{"name": "sid", "value": "…", "domain": ".site.com"}]'></textarea>
+          <div class="ck-row"><button type="button" class="btn btn-ghost btn-sm" id="ck-file"><span data-icon="upload"></span>Из файла…</button>
+            <input type="file" id="ck-input" accept=".json,.txt,.cookies" hidden><span class="small muted" id="ck-info"></span></div>
+        </div>
       </div>
       <div class="tab-pane" data-pane="journal" hidden>
         <div class="journal" id="journal"></div>

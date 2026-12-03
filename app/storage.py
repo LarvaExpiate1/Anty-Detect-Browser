@@ -39,6 +39,9 @@ def _write_json(path: Path, data: Any, indent: Optional[int] = 2) -> None:
     os.replace(tmp, path)
 
 
+# who is working on this PC ("Анна · Office-PC"): written into journal entries in a team
+ACTOR = ""
+
 @dataclass
 class Profile:
     name: str
@@ -110,9 +113,11 @@ class Profile:
     def journal_path(self) -> Path:
         return self.dir / "journal.jsonl"
 
-    def log_event(self, kind: str, text: str, **extra: Any) -> None:
+    def log_event(self, kind: str, text: str, **extra: Any) -> None:  # noqa: D401
         """Per-profile activity journal (launches, IPs, edits, errors), newest last.
         `extra`: small machine-readable values for statistics (e.g. bytes=...)."""
+        if ACTOR and "by" not in extra:
+            extra["by"] = ACTOR
         line = json.dumps({"t": _now(), "kind": kind, "text": text[:300], **extra}, ensure_ascii=False)
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
@@ -536,6 +541,10 @@ class Settings:
         "templates": [],             # [{id, name, data: {profile settings}, created}]
         "thumbnails": True,          # keep a small screenshot of each profile window
         "chromium_path": "",         # Chrome/Edge for Chromium profiles; "" = found automatically
+        "team_lock": True,           # with sync on: mark open profiles in the storage, other PCs wait
+        "team_user": "",             # employee name, written into journal entries
+        "operator_mode": False,      # restricted mode for staff (see api.OPERATOR_ALLOWED)
+        "operator_hash": "",         # admin password that leaves operator mode
         "language": "ru",         # [{id, name, url, type, every (minutes, 0 = by hand), fetched, count, error}]
         "check_sites": ["https://browserleaks.com/ip", "https://abrahamjuliot.github.io/creepjs/",
                         "https://pixelscan.net/"],

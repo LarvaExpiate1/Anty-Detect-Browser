@@ -109,6 +109,101 @@ def device_name(settings) -> str:
     return name
 
 
+def open_store(settings, be, create: bool = False) -> "tuple[Dict[str, Any], bytes]":
+    """Read the manifest and derive the key. With create=True a missing manifest is written."""
+    secret = settings.get("sync_secret") or ""
+    if len(secret) < 8:
+        raise SyncError("Задайте ключ синхронизации: не короче 8 символов, одинаковый на всех ПК")
+    raw = be.get("manifest.json")
+    if raw is None:
+        salt = secure.new_salt()
+        key = secure.derive_key(secret, salt)
+        man = {"version": 1, "salt": salt, "check": base64.b64encode(secure.encrypt_bytes(CHECK, key)).decode(),
+               "profiles": {}}
+        if create:
+            be.put("manifest.json", json.dumps(man, ensure_ascii=False, indent=1).encode("utf-8"))
+        return man, key
+    man = json.loads(raw.decode("utf-8"))
+    key = secure.derive_key(secret, man["salt"])
+    try:
+        ok = secure.decrypt_bytes(base64.b64decode(man["check"]), key) == CHECK
+    except Exception:  # noqa: BLE001
+        ok = False
+    if not ok:
+        raise SyncError("Ключ синхронизации не совпадает с тем, что задан на другом ПК")
+    return man, key
+
+
+# ------------------------------------------------------------------ "in use" locks between PCs
+class Locks:
+    """A profile opened on one PC is marked in the shared storage (lock-<id>.bin, encrypted), so
+    another PC of the team does not open it at the same time. The mark is refreshed every minute
+    while the window is open and counts as stale after TTL seconds (a PC that crashed or went offline)."""
+
+    TTL = 300
+
+    def __init__(self, settings):
+        self.settings = settings
+        self._cache: Dict[str, bytes] = {}
+
+    def _key(self, be) -> bytes:
+        tag = f"{self.settings.get('sync_kind')}|{self.settings.get('sync_path')}|{self.settings.get('sync_secret')}"
+        if tag not in self._cache:
+            self._cache = {tag: open_store(self.settings, be, create=True)[1]}
+        return self._cache[tag]
+
+    def _read(self, be, key: bytes, pid: str) -> Optional[Dict[str, Any]]:
+        blob = be.get(f"lock-{pid}.bin")
+        if not blob:
+            return None
+        try:
+            return json.loads(secure.decrypt_bytes(blob, key, b"lock:" + pid.encode()).decode("utf-8"))
+        except Exception:  # noqa: BLE001  unreadable: treat as free
+            return None
+
+    @staticmethod
+    def _fresh(lock: Dict[str, Any]) -> bool:
+        try:
+            return (datetime.now() - datetime.fromisoformat(lock["seen"])).total_seconds() < Locks.TTL
+        except (KeyError, ValueError):
+            return False
+
+    def holder(self, pid: str) -> Optional[Dict[str, Any]]:
+        """Who has the profile open on another PC right now (None: nobody)."""
+        be = backend(self.settings)
+        lock = self._read(be, self._key(be), pid)
+        if lock and lock.get("device") != device_name(self.settings) and self._fresh(lock):
+            return lock
+        return None
+
+    def acquire(self, pid: str, user: str = "") -> Optional[Dict[str, Any]]:
+        """Take the profile. Returns the other PC's lock if it is busy there, else None."""
+        be = backend(self.settings)
+        key = self._key(be)
+        lock = self._read(be, key, pid)
+        me = device_name(self.settings)
+        if lock and lock.get("device") != me and self._fresh(lock):
+            return lock
+        now = datetime.now().isoformat(timespec="seconds")
+        since = lock["since"] if lock and lock.get("device") == me and self._fresh(lock) else now
+        self._write(be, key, pid, {"device": me, "user": user, "since": since, "seen": now})
+        return None
+
+    def _write(self, be, key: bytes, pid: str, lock: Dict[str, Any]) -> None:
+        be.put(f"lock-{pid}.bin", secure.encrypt_bytes(json.dumps(lock).encode("utf-8"), key, b"lock:" + pid.encode()))
+
+    def refresh(self, pids: List[str], user: str = "") -> None:
+        for pid in pids:
+            self.acquire(pid, user)
+
+    def release(self, pid: str) -> None:
+        be = backend(self.settings)
+        key = self._key(be)
+        lock = self._read(be, key, pid)
+        if lock and lock.get("device") == device_name(self.settings):
+            be.delete(f"lock-{pid}.bin")
+
+
 # ------------------------------------------------------------------ the sync itself
 class Syncer:
     def __init__(self, settings, profiles: ProfileStore, running: Callable[[], List[str]],
@@ -121,25 +216,7 @@ class Syncer:
 
     # ---- manifest
     def _open(self, be) -> Dict[str, Any]:
-        secret = self.settings.get("sync_secret") or ""
-        if len(secret) < 8:
-            raise SyncError("Задайте ключ синхронизации: не короче 8 символов, одинаковый на всех ПК")
-        raw = be.get("manifest.json")
-        if raw is None:
-            salt = secure.new_salt()
-            key = secure.derive_key(secret, salt)
-            man = {"version": 1, "salt": salt, "check": base64.b64encode(secure.encrypt_bytes(CHECK, key)).decode(),
-                   "profiles": {}}
-        else:
-            man = json.loads(raw.decode("utf-8"))
-            key = secure.derive_key(secret, man["salt"])
-            try:
-                ok = secure.decrypt_bytes(base64.b64decode(man["check"]), key) == CHECK
-            except Exception:  # noqa: BLE001
-                ok = False
-            if not ok:
-                raise SyncError("Ключ синхронизации не совпадает с тем, что задан на другом ПК")
-        self._key = key
+        man, self._key = open_store(self.settings, be)
         return man
 
     def _save_manifest(self, be, man: Dict[str, Any]) -> None:

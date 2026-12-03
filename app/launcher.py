@@ -103,6 +103,7 @@ class BrowserSession(threading.Thread):
         self.sync_follower = None             # sync.Follower while it repeats the leader's actions
         self.thumbnails = True                # save a small screenshot of the window now and then
         self.chromium_path = ""               # Chrome/Edge to use for Chromium profiles ("" = auto)
+        self.pre_launch = None                # callable(pid) -> error text or "": e.g. "open on another PC"
 
     def stop(self) -> None:
         self._halt.set()
@@ -325,6 +326,11 @@ class BrowserSession(threading.Thread):
         bridge = None
         try:
             self.on_status(self.profile.id, "запуск…")
+            if self.pre_launch:
+                self.on_status(self.profile.id, "проверяю, не открыт ли профиль на другом ПК…")
+                busy = self.pre_launch(self.profile.id)
+                if busy:
+                    raise ConnectionError(busy)
             proxy = parse_proxy(self.profile.proxy)
             ip, proxy = self._check_proxy(proxy)
             if not ip and self.profile.geoip and (chromium or fpconfig.needs_own_geo(fpconfig.normalize(self.profile.fp))):
@@ -454,9 +460,11 @@ class Launcher:
             kw.setdefault("set_status", self.set_profile_status)
             thumbs = kw.pop("thumbnails", True)
             cpath = kw.pop("chromium_path", "")
+            pre = kw.pop("pre_launch", None)
             s = BrowserSession(profile, self.on_status, self.on_exit, addons, on_ip=self.on_ip, **kw)
             s.thumbnails = thumbs
             s.chromium_path = cpath
+            s.pre_launch = pre
             self.sessions[profile.id] = s
             s.start()
             return True
