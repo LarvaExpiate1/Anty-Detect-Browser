@@ -244,6 +244,9 @@ def build(profile: Profile, browser: Dict[str, str], proxy: Optional[ProxyInfo],
         headless=headless,
         args=args,
         ignore_default_args=["--enable-automation", "--disable-extensions"],
+        # Playwright adds --no-sandbox unless asked: Chrome then shows a yellow warning bar and runs less safely.
+        # Only root on Linux cannot use the sandbox.
+        chromium_sandbox=not (sys.platform.startswith("linux") and hasattr(os, "geteuid") and os.geteuid() == 0),
         no_viewport=not headless,
         accept_downloads=True,
         user_agent=ua,

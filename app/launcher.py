@@ -27,7 +27,12 @@ ECONOMY_PREFS = {
     "media.memory_cache_max_size": 16384,
     "browser.tabs.unloadOnLowMemory": True,
 }
-_IGNORED_URLS = ("about:", "chrome:", "moz-extension:", "")
+_IGNORED_URLS = ("about:", "chrome:", "chrome-extension:", "moz-extension:", "edge:", "devtools:", "data:")
+
+
+def _real_url(url: str) -> bool:
+    """A site the user opened (not a blank, settings or extension page)."""
+    return bool(url) and not url.startswith(_IGNORED_URLS)
 
 
 def build_options(profile: Profile, proxy: Optional[ProxyInfo], bridge_port: int = 0,
@@ -248,7 +253,7 @@ class BrowserSession(threading.Thread):
     def _thumb(self, ctx) -> None:
         """A small JPEG of the last tab for the list and the overview (failures are ignored)."""
         try:
-            pages = [p for p in ctx.pages if not p.url.startswith(_IGNORED_URLS)] or ctx.pages
+            pages = [p for p in ctx.pages if _real_url(p.url)] or ctx.pages
             if not pages:
                 return
             data = pages[-1].screenshot(type="jpeg", quality=45, scale="css", timeout=4000, animations="disabled")
@@ -400,7 +405,7 @@ class BrowserSession(threading.Thread):
                     if syncing and tick % 4:
                         continue
                     if tick % 2 == 0:
-                        urls_now = [p.url for p in ctx.pages if not p.url.startswith(_IGNORED_URLS)]
+                        urls_now = [p.url for p in ctx.pages if _real_url(p.url)]
                         if urls_now:
                             self.tabs = urls_now
                     if tick % 5 == 0:

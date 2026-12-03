@@ -60,7 +60,6 @@ JOURNAL_SCAN = 400  # journal entries per profile the overview reads
 UNLOCKED_METHODS = {"app_info", "unlock", "setup_status", "get_state", "running_count", "shutdown"}
 # fields a running profile may change
 LIVE_EDIT = {"name", "notes", "tags", "color", "pinned", "fields", "status", "folder"}
-STATE_KEYS = ("state", "status_text", "running", "last_ip", "last_country", "launches", "last_launch")
 
 
 def _ok(**data: Any) -> Dict[str, Any]:
@@ -417,16 +416,19 @@ class Api:
         s = self._launcher.sessions.get(p.id) if running else None
         d.update(proxy_info=_proxy_info(p.proxy), running=running, tabs=len(p.saved_tabs),
                  has_totp=bool(p.totp), traffic_now=s.traffic if s else 0,
-                 state=("queued" if queued else
-                        "running" if running and st.startswith("работает") else
-                        "starting" if running else
-                        "error" if st.startswith("ошибка") else
-                        "checking" if st.startswith(("проверка", "смена IP")) else "idle"),
-                 status_text=st)
+                 state=self._state_of(running, st, queued), status_text=st)
         d.pop("saved_tabs")
         if self._settings.get("operator_mode") and not getattr(self._trusted, "ok", False):
             d.update(password="", totp="", proxy=_hide_auth(d["proxy"]), change_ip_url="•" if d["change_ip_url"] else "")
         return d
+
+    @staticmethod
+    def _state_of(running: bool, st: str, queued: bool) -> str:
+        return ("queued" if queued else
+                "running" if running and st.startswith("работает") else
+                "starting" if running else
+                "error" if st.startswith("ошибка") else
+                "checking" if st.startswith(("проверка", "смена IP")) else "idle")
 
     def list_profiles(self) -> List[Dict[str, Any]]:
         return [self._profile_json(p) for p in self._profiles.all()]
@@ -436,9 +438,13 @@ class Api:
         if not self._unlocked:
             return {"locked": True, "profiles": {}, "setup": self._setup.status()}
         out = {}
+        queued = {q for q, _ in self._queue}
         for p in self._profiles.all():
-            j = self._profile_json(p)
-            out[p.id] = {k: j[k] for k in STATE_KEYS}
+            running = self._launcher.is_running(p.id)
+            st = self._status.get(p.id, "")
+            out[p.id] = {"state": self._state_of(running, st, not running and p.id in queued), "status_text": st,
+                         "running": running, "last_ip": p.last_ip, "last_country": p.last_country,
+                         "launches": p.launches, "last_launch": p.last_launch}
         return {"profiles": out, "setup": self._setup.status(), "update": self._updater.status(),
                 "backup": dict(self._backup_state), "bulk": dict(self._bulk_state),
                 "sync": self._sync_state(), "record": self.record_state(),
@@ -545,9 +551,6 @@ class Api:
     def update_profile(self, pid: str, data: Dict[str, Any]) -> Dict[str, Any]:
         try:
             jar = self._parse_cookie_field(data)
-            if jar and (p0 := self._profiles.get(pid)):
-                cookies.queue_import(p0.cookies_import_path, jar)
-                p0.log_event("cookies", f"Импорт cookies: {len(jar)}")
             data = {k: v for k, v in (data or {}).items() if k != "cookies"}
             with self._lock:
                 p = self._profiles.get(pid)
@@ -582,6 +585,9 @@ class Api:
                            (fpconfig.normalize(v) if k == "fp" else v) != getattr(p, k)]
                 if changed:
                     p.log_event("edit", "Изменено: " + ", ".join(changed))
+                if jar:  # only once the profile was saved: a rejected edit must not leave cookies queued
+                    cookies.queue_import(p.cookies_import_path, jar)
+                    p.log_event("cookies", f"Импорт cookies: {len(jar)}")
             return _ok(profile=self._profile_json(p))
         except Exception as exc:  # noqa: BLE001
             return _err(str(exc))
@@ -1007,7 +1013,19 @@ class Api:
 
     # ------------------------------------------------------------ overview (dashboard)
     def dashboard(self, days: int = 14) -> Dict[str, Any]:
+        """Reads every profile's journal: cached for 20 s so switching pages back and forth stays instant."""
         days = max(7, min(60, int(days or 14)))
+        cache = getattr(self, "_dash_cache", None)
+        if cache is None:
+            cache = self._dash_cache = {}
+        hit = cache.get(days)
+        if hit and time.monotonic() - hit[0] < 20:
+            return hit[1]
+        out = self._dashboard(days)
+        cache[days] = (time.monotonic(), out)
+        return out
+
+    def _dashboard(self, days: int) -> Dict[str, Any]:
         today = datetime.now().date()
         keys = [(today - timedelta(days=days - 1 - i)).isoformat() for i in range(days)]
         launches = dict.fromkeys(keys, 0)
@@ -1395,7 +1413,7 @@ class Api:
 
             made = 0
             try:
-                for i, row in enumerate(rows):
+                for row in rows:
                     d = copy.deepcopy(base)
                     cookie_text = row.pop("cookies", "")
                     d.update(row)

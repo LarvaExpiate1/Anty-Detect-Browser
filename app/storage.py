@@ -23,7 +23,14 @@ DEFAULT_STATUSES = [{"name": "Новый", "color": "#40beff"}, {"name": "Про
                     {"name": "В работе", "color": "#ffb547"}, {"name": "Бан", "color": "#ff5d6c"}]
 JOURNAL_MAX = 500
 _SKIP_EXPORT = {"cache2", "startupCache", "thumbnails", "crashes", "minidumps", "shader-cache",
-                "safebrowsing", "datareporting", "saved-telemetry-pings"}
+                "safebrowsing", "datareporting", "saved-telemetry-pings",
+                # Chromium profiles (engine "chromium"): caches that rebuild themselves
+                "Cache", "Code Cache", "GPUCache", "GrShaderCache", "GraphiteDawnCache", "ShaderCache", "DawnCache",
+                "DawnGraphiteCache", "CacheStorage", "ScriptCache", "Crashpad", "Safe Browsing", "component_crx_cache",
+                "optimization_guide_model_store", "OptimizationHints", "segmentation_platform", "BrowserMetrics",
+                "extensions_crx_cache", "Subresource Filter", "OnDeviceHeadSuggestModel"}
+_SKIP_FILES = ("parent.lock", "lock", ".parentlock", "SingletonLock", "SingletonSocket", "SingletonCookie",
+               "LOCK", "thumb.part")
 
 
 def _now() -> str:
@@ -130,10 +137,20 @@ class Profile:
             pass
 
     def journal(self, limit: int = 300) -> List[Dict[str, Any]]:
+        """Newest first. Reads only the end of the file: entries are short (~150 bytes)."""
         try:
-            lines = self.journal_path.read_text(encoding="utf-8").splitlines()[-limit:]
+            with open(self.journal_path, "rb") as f:
+                f.seek(0, 2)
+                size = f.tell()
+                chunk = min(size, limit * 600)
+                f.seek(size - chunk)
+                data = f.read().decode("utf-8", errors="replace")
         except OSError:
             return []
+        lines = data.splitlines()
+        if chunk < size and lines:
+            lines = lines[1:]  # the first line is probably cut
+        lines = lines[-limit:]
         out = []
         for line in reversed(lines):
             try:
@@ -209,7 +226,7 @@ def read_profile_json(path: Path) -> Profile:
 
 def skip_in_archive(rel: Path) -> bool:
     """Caches and lock files are not worth exporting or backing up."""
-    return any(part in _SKIP_EXPORT for part in rel.parts) or rel.name in ("parent.lock", "lock", ".parentlock")
+    return any(part in _SKIP_EXPORT for part in rel.parts) or rel.name in _SKIP_FILES
 
 
 class ProfileStore:
