@@ -6,6 +6,8 @@ const ICONS = {
   globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  command: '<path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/>',
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
   play: '<path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z" fill="currentColor" stroke="none"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>',
@@ -491,6 +493,7 @@ function renderBulk() {
        <button class="btn btn-sm btn-ghost" data-bulk="regen">${icon("refresh")}Отпечаток</button>
        <button class="btn btn-sm btn-stop" style="min-width:0" data-bulk="delete">${icon("trash")}Удалить</button>`.replace(S.operator ? /<button[^>]*data-bulk="(bedit|folder_move|clone|regen|delete|cookies)"[\s\S]*?<\/button>/g : /$^/, "")
     : `<button class="btn btn-sm btn-ghost" data-bulk="pxcheck">${icon("activity")}Проверить</button>
+       <button class="btn btn-sm btn-ghost" data-bulk="pxrent">${icon("calendar")}Аренда</button>
        <button class="btn btn-sm btn-stop" style="min-width:0" data-bulk="pxdelete">${icon("trash")}Удалить</button>`;
 }
 
@@ -612,6 +615,7 @@ async function openDrawer(id = null, tab = "main", preset = null) {
   renderParams();
   S.proxies = await call("list_proxies");
   $("#cnt-proxies").textContent = S.proxies.length;
+  renderRentSummary();
   const sel = $("#proxy-select");
   sel.innerHTML = S.proxies.length
     ? S.proxies.map((x) => `<option value="${esc(x.url)}">${esc(x.scheme.toUpperCase())} · ${esc(x.host)}:${x.port}${x.country ? ` · ${esc(x.country)}` : ""}${x.auth ? " 🔑" : ""}</option>`).join("")
@@ -659,7 +663,7 @@ async function saveProfile() {
   try {
     const r = S.editing ? await call("update_profile", S.editing, data) : await call("create_profile", data);
     if (!r.ok) { toast(r.error, "err"); return; }
-    toast((S.editing ? "Профиль сохранён" : "Профиль создан") + (r.cookies ? ` · cookies: ${r.cookies}` : data.cookies && S.editing ? " · cookies добавлены" : ""));
+    toast((S.editing ? "Профиль сохранён" : "Профиль создан") + (r.cookies ? ` · cookies: ${r.cookies}` + (r.live ? ` ${T("уже в открытом окне")}` : "") : ""));
     closeOverlays();
     await loadProfiles();
   } finally { btn.disabled = false; btn.innerHTML = old; }
@@ -709,6 +713,7 @@ async function loadProxies() {
         <small class="faint">${esc(x.timezone || "")}${(x.ips || []).length > 1 ? ` · сменился ${x.ips.length - 1}×` : ""}</small>` : '<span class="faint">—</span>'}</td>
       <td>${x.kind ? `<span class="iptype ${x.kind}">${IP_KIND[x.kind]}</span>${x.flagged ? `<span class="iptype flagged" title="IP найден в базах прокси и VPN">в базах</span>` : ""}
         <div class="small muted ellipsis" title="${esc(x.isp || "")}">${esc(x.isp || "")}</div>` : '<span class="faint">—</span>'}</td>
+      <td>${rentCell(x)}</td>
       <td class="muted">${x.profiles}${x.source ? `<div class="small faint" title="Из источника">${icon("download")}${esc((S.sources.find((s) => s.id === x.source) || {}).name || "источник")}</div>` : ""}</td>
       <td class="actions">
         <button class="btn btn-sm btn-ghost" data-pxcheck>${icon("activity")}Проверить</button>
@@ -716,10 +721,49 @@ async function loadProxies() {
         <button class="icon-btn" data-pxdel title="Удалить">${icon("trash")}</button>
       </td>
     </tr>`).join("");
+  renderRentSummary();
   const all = $("#check-all-px");
   all.checked = S.proxies.length > 0 && S.selectedPx.size === S.proxies.length;
   all.indeterminate = S.selectedPx.size > 0 && S.selectedPx.size < S.proxies.length;
   renderBulk();
+}
+
+/* ---------------------------------------------------------------- 1.5: proxy rent */
+const fmtMoney = (v, cur) => `${Number(v).toLocaleString("ru-RU", { maximumFractionDigits: 2 })} ${cur || "₽"}`;
+function rentCell(x) {
+  const price = x.price ? `<div>${esc(fmtMoney(x.price, x.currency))}</div>` : "";
+  if (x.days_left === null || x.days_left === undefined) return price || '<span class="faint">—</span>';
+  const d = x.days_left;
+  const cls = d <= 1 ? "err-text" : d <= 3 ? "warn-text" : "faint";
+  const [y, m, dd] = x.expires.split("-");
+  const left = d < 0 ? "истёк" : d === 0 ? "сегодня" : `${d} ${plural(d, "день", "дня", "дней")}`;
+  return `${price}<small class="${cls}">оплачен до ${dd}.${m}.${y.slice(2)} · ${left}</small>`;
+}
+function renderRentSummary() {
+  const sums = {};
+  for (const x of S.proxies) if (x.price) sums[x.currency || "₽"] = (sums[x.currency || "₽"] || 0) + x.price;
+  const due = S.proxies.filter((x) => x.days_left !== null && x.days_left !== undefined && x.days_left <= 1).length;
+  const parts = Object.entries(sums).map(([c, v]) => fmtMoney(v, c));
+  $("#px-costs").innerHTML = (parts.length ? ` · ${T("Аренда:")} <b translate="no">${esc(parts.join(" + "))}</b>` : "")
+    + (due ? ` · <span class="err-text">${T("продлить:")} ${due}</span>` : "");
+  $("#cnt-proxies").classList.toggle("due", due > 0);
+  $("#cnt-proxies").title = due ? T("Пора продлить прокси") : "";
+}
+function openRent(ids) {
+  S.rentFor = ids;
+  const one = ids.length === 1 ? S.proxies.find((x) => x.id === ids[0]) : null;
+  $("#rent-title").textContent = ids.length === 1 ? "Аренда прокси" : `Аренда прокси: ${ids.length}`;
+  $("#rent-price").value = one && one.price ? one.price : ""; $("#rent-expires").value = one ? one.expires || "" : "";
+  $("#rent-currency").value = (one && one.currency) || "₽";
+  $("#rent-overlay").hidden = false;
+}
+async function saveRent() {
+  const data = { currency: $("#rent-currency").value };
+  if ($("#rent-price").value.trim()) data.price = $("#rent-price").value;
+  if ($("#rent-expires").value) data.expires = $("#rent-expires").value;
+  const r = await call("set_proxy_rent", S.rentFor, data);
+  if (!r.ok) { toast(r.error, "err"); return; }
+  closeOverlays(); toast(`Сохранено: ${r.count}`); loadProxies();
 }
 
 function importTab(tab) {
@@ -1042,7 +1086,8 @@ async function pickExtensions() {
 function openWindowsMenu(btn) {
   const m = $("#row-menu");
   menuFor = "__windows";
-  m.innerHTML = `<button data-w="grid">${icon("grid")}Сеткой</button><button data-w="cascade">${icon("cascade")}Каскадом</button>`;
+  m.innerHTML = `<button data-w="grid">${icon("grid")}Сеткой</button><button data-w="cascade">${icon("cascade")}Каскадом</button>
+    <hr><button data-wgroups>${icon("layers")}Группы окон…</button>`;
   m.hidden = false;
   const r = btn.getBoundingClientRect();
   m.style.left = `${r.left}px`; m.style.top = `${r.bottom + 6}px`;
@@ -1217,7 +1262,20 @@ function renderFpReport(r) {
   $("#fpr-sub").textContent = `Проверено ${r.at}. Значения взяты изнутри профиля, так же их видят сайты.`;
   const mark = { ok: "check", warn: "alert", fail: "x" };
   $("#fpr-rows").innerHTML = r.rows.map((x) => `<tr class="fpr-${x.level}"><td class="fpr-ico">${icon(mark[x.level])}</td>
-    <td class="fpr-name">${esc(x.name)}</td><td><div class="fpr-val">${esc(x.value)}</div>${x.note ? `<small class="fpr-note">${esc(x.note)}</small>` : ""}</td></tr>`).join("");
+    <td class="fpr-name">${esc(x.name)}</td><td><div class="fpr-val">${esc(x.value)}</div>${x.note ? `<small class="fpr-note">${esc(x.note)}</small>` : ""}
+    ${x.how ? `<small class="fpr-how">${icon("info")}${esc(x.how)}</small>` : ""}</td>
+    <td class="fpr-act">${x.fix ? `<button class="btn btn-sm btn-ghost" data-fpfix="${esc(x.fix)}">Исправить</button>` : ""}</td></tr>`).join("");
+  const fixes = [...new Set(r.rows.map((x) => x.fix).filter(Boolean))];
+  $("#fpr-fixall").hidden = fixes.length < 2;
+  $("#fpr-fixall").onclick = () => fpFix(fixes);
+}
+async function fpFix(fixes) {
+  if (!S.fprFor) return;
+  renderFpReport({ busy: true, message: "исправляю и перезапускаю профиль…" });
+  const r = await call("fp_fix", S.fprFor, fixes);
+  if (!r.ok) { toast(r.error, "err"); pollFpReport(); return; }
+  toast(`Исправлено: ${r.done.join(", ")}`);
+  openFpReport(S.fprFor, true);   // check again with the new settings
 }
 
 /* ---------------------------------------------------------------- proxy sources */
@@ -1295,6 +1353,7 @@ function openProxyEdit(id) {
   $("#pxe-note").textContent = x.profiles
     ? `Профили с этим прокси (${x.profiles}) тоже получат новый. У запущенных он заработает со следующего запуска.`
     : "Этот прокси пока не назначен ни одному профилю.";
+  $("#pxe-price").value = x.price || ""; $("#pxe-currency").value = x.currency || "₽"; $("#pxe-expires").value = x.expires || "";
   $("#pxe-overlay").hidden = false;
   setTimeout(() => $("#pxe-paste").focus(), 50);
 }
@@ -1327,6 +1386,8 @@ function bindProxyEdit() {
     if (!pxeValidate()) return;
     const r = await call("update_proxy", S.pxeFor, pxeUrl(), S.pxeScheme);
     if (!r.ok) { $("#pxe-err").hidden = false; $("#pxe-err").textContent = r.error; return; }
+    const rent = await call("set_proxy_rent", [S.pxeFor], { price: $("#pxe-price").value, currency: $("#pxe-currency").value, expires: $("#pxe-expires").value });
+    if (!rent.ok) { $("#pxe-err").hidden = false; $("#pxe-err").textContent = rent.error; return; }
     closeOverlays();
     toast(r.profiles ? `Прокси изменён, профилей обновлено: ${r.profiles}` : "Прокси изменён");
     await loadProxies(); loadProfiles();
@@ -1705,11 +1766,15 @@ function bind() {
     }
   });
   $("#fpr-again").onclick = () => S.fprFor && openFpReport(S.fprFor, true);
+  $("#fpr-rows").addEventListener("click", (e) => { const b = e.target.closest("[data-fpfix]"); if (b) fpFix([b.dataset.fpfix]); });
   $("#fpr-sites").onclick = async () => {
     const r = await call("open_check_sites", S.fprFor);
     if (!r.ok) toast(r.error, "err"); else toast("Открываю сайты проверки в профиле", "info");
   };
   bindProxyEdit();
+  bindQuickSearch();
+  bindGroups();
+  $("#rent-save").onclick = saveRent;
   $("#cl-kind").onchange = cloudKind;
   $("#cl-save").onclick = async () => {
     const r = await call("cloud_save", { kind: $("#cl-kind").value, path: $("#cl-path").value, user: $("#cl-user").value, pass: $("#cl-pass").value,
@@ -1800,7 +1865,10 @@ function bind() {
     filteredProfiles().forEach((p) => (e.target.checked ? S.selected.add(p.id) : S.selected.delete(p.id)));
     renderProfiles();
   });
-  $("#row-menu").addEventListener("click", (e) => { const w = e.target.closest("[data-w]"); if (w) return arrangeWindows(w.dataset.w); });
+  $("#row-menu").addEventListener("click", (e) => {
+    const w = e.target.closest("[data-w]"); if (w) return arrangeWindows(w.dataset.w);
+    if (e.target.closest("[data-wgroups]")) { closeMenu(); openGroups(); }
+  });
   $("#row-menu").addEventListener("click", (e) => { const s = e.target.closest("[data-st]"); if (s) setStatus(s.dataset.st); });
   $("#row-menu").addEventListener("click", (e) => {
     const b = e.target.closest("[data-m]"); if (!b) return;
@@ -1817,6 +1885,7 @@ function bind() {
     const b = e.target.closest("[data-bulk]"); if (!b) return;
     const a = b.dataset.bulk;
     if (a === "pxcheck") { await call("check_proxies", [...S.selectedPx]); return loadProxies(); }
+    if (a === "pxrent") return openRent([...S.selectedPx]);
     if (a === "pxdelete") {
       if (await confirmBox(`Удалить ${S.selectedPx.size} ${plural(S.selectedPx.size, "прокси", "прокси", "прокси")} из списка?`, "Профили, которые их используют, сохранят свои настройки.")) {
         await call("delete_proxies", [...S.selectedPx]); S.selectedPx.clear(); loadProxies();
@@ -2075,8 +2144,188 @@ function bind() {
   });
 }
 
+/* ---------------------------------------------------------------- 1.5: window groups */
+const GRP_LAYOUT = { grid: "сеткой", cascade: "каскадом", saved: "как запомнено", none: "без раскладки" };
+async function openGroups(presetIds = null) {
+  closeOverlays();
+  S.groups = await call("list_groups");
+  grpEdit(null, presetIds || (S.selected.size ? [...S.selected] : []));
+  renderGroups();
+  $("#grp-overlay").hidden = false;
+}
+function renderGroups() {
+  const list = S.groups || [];
+  $("#grp-list").innerHTML = list.map((g) => `
+    <div class="grp-item" data-grp="${g.id}">${icon("layers")}
+      <div class="grow"><b translate="no">${esc(g.name)}</b>
+        <small class="muted">${g.ids.length} ${plural(g.ids.length, "профиль", "профиля", "профилей")} · ${esc(GRP_LAYOUT[g.layout] || "")}${g.running ? ` · ${T("открыто")} ${g.running}` : ""}</small></div>
+      <button class="btn btn-sm btn-start" data-grun ${g.ids.length ? "" : "disabled"}>${icon("play")}Запустить</button>
+      ${S.winLayout && g.layout !== "none" ? `<button class="icon-btn" data-garrange title="Разложить открытые окна">${icon("grid")}</button>` : ""}
+      ${S.operator ? "" : `<button class="icon-btn" data-gedit title="Изменить">${icon("edit")}</button><button class="icon-btn" data-gdel title="Удалить">${icon("trash")}</button>`}
+    </div>`).join("") || `<p class="muted small">Групп пока нет: выберите профили ниже и сохраните.</p>`;
+  $(".grp-form").hidden = !!S.operator;
+}
+function grpEdit(g, ids = []) {
+  S.grpEdit = g ? g.id : "";
+  S.grpIds = new Set(g ? g.ids : ids);
+  S.grpLayout = g ? g.layout : "grid";
+  $("#grp-form-title").textContent = g ? `Изменить: ${g.name}` : "Новая группа";
+  $("#grp-name").value = g ? g.name : "";
+  $("#grp-filter").value = "";
+  $("#grp-remember").checked = false;
+  $("#grp-new").hidden = !g;
+  $("#grp-remember-row").hidden = !S.winLayout;
+  $("#grp-win-note").hidden = S.winLayout;
+  setSeg($("#grp-layout"), "v", S.grpLayout);
+  $$("#grp-layout [data-v]").forEach((b) => { b.disabled = !S.winLayout && b.dataset.v !== "none"; });
+  renderGrpProfiles();
+}
+function renderGrpProfiles() {
+  const q = $("#grp-filter").value.trim().toLowerCase();
+  const rows = S.profiles.filter((p) => !q || p.name.toLowerCase().includes(q) || (p.tags || []).some((t) => t.toLowerCase().includes(q)) || String(p.num) === q);
+  $("#grp-profiles").innerHTML = rows.map((p) => `<label class="check-row"><input type="checkbox" data-gp="${p.id}" ${S.grpIds.has(p.id) ? "checked" : ""}>
+    <span translate="no">${esc(p.name)}</span><span class="faint">#${p.num}</span>${p.running ? `<span class="status ok"><span class="dot"></span></span>` : ""}</label>`).join("")
+    || `<p class="muted small">Не найдено</p>`;
+  $("#grp-count").textContent = S.grpIds.size ? `(${T("выбрано")} ${S.grpIds.size})` : "";
+}
+async function saveGroup() {
+  const data = { id: S.grpEdit, name: $("#grp-name").value, ids: [...S.grpIds], layout: S.grpLayout, remember: $("#grp-remember").checked };
+  const r = await call("save_group", data);
+  if (!r.ok) { toast(r.error, "err"); return; }
+  toast(S.grpEdit ? "Группа сохранена" : "Группа создана");
+  S.groups = await call("list_groups");
+  grpEdit(null); renderGroups();
+}
+function bindGroups() {
+  $("#grp-save").onclick = saveGroup;
+  $("#grp-new").onclick = () => grpEdit(null);
+  $("#grp-filter").addEventListener("input", renderGrpProfiles);
+  $("#grp-profiles").addEventListener("change", (e) => {
+    const c = e.target.closest("[data-gp]"); if (!c) return;
+    c.checked ? S.grpIds.add(c.dataset.gp) : S.grpIds.delete(c.dataset.gp);
+    $("#grp-count").textContent = S.grpIds.size ? `(${T("выбрано")} ${S.grpIds.size})` : "";
+  });
+  $("#grp-layout").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-v]"); if (!b || b.disabled) return;
+    S.grpLayout = b.dataset.v; setSeg($("#grp-layout"), "v", S.grpLayout);
+  });
+  $("#grp-remember").addEventListener("change", (e) => { if (e.target.checked) { S.grpLayout = "saved"; setSeg($("#grp-layout"), "v", "saved"); } });
+  $("#grp-list").addEventListener("click", async (e) => {
+    const it = e.target.closest("[data-grp]"); if (!it) return;
+    const g = (S.groups || []).find((x) => x.id === it.dataset.grp); if (!g) return;
+    if (e.target.closest("[data-grun]")) {
+      const r = await call("launch_group", g.id);
+      if (!r.ok) { toast(r.error, "err"); return; }
+      toast(`Запускаю группу «${g.name}»: ${r.count}` + (S.winLayout && g.layout !== "none" ? `. ${T("Окна разложатся, когда все откроются")}` : ""), "info");
+      closeOverlays();
+    } else if (e.target.closest("[data-garrange]")) {
+      const r = await call("arrange_group", g.id);
+      toast(r.ok ? `Окон разложено: ${r.count}` : r.error, r.ok ? "info" : "err");
+    } else if (e.target.closest("[data-gedit]")) {
+      grpEdit(g);
+    } else if (e.target.closest("[data-gdel]")) {
+      if (!(await confirmBox(`Удалить группу «${g.name}»?`, "Профили останутся, удалится только группа."))) return;
+      await call("delete_group", g.id);
+      S.groups = await call("list_groups"); renderGroups();
+    }
+  });
+}
+
+/* ---------------------------------------------------------------- 1.5: quick search (Ctrl+K) */
+const QS_PAGES = [["dash", "Обзор", "chart"], ["profiles", "Профили", "users"], ["proxies", "Прокси", "globe"],
+  ["scenarios", "Сценарии", "workflow"], ["extensions", "Расширения", "puzzle"], ["settings", "Настройки", "settings"]];
+function qsCommands() {
+  const out = QS_PAGES.map(([page, name, ic]) => ({ kind: "cmd", icon: ic, title: name, sub: "Раздел", run: () => showPage(page) }));
+  if (!S.operator) out.push({ kind: "cmd", icon: "plus", title: "Создать профиль", sub: "Ctrl+N", run: () => openDrawer(null) });
+  out.push({ kind: "cmd", icon: "grid", title: "Группы окон", sub: "Запуск набора профилей", run: () => openGroups() });
+  if (S.profiles.some((p) => p.running)) out.push({ kind: "cmd", icon: "stop", title: "Остановить все профили", sub: "", run: () => call("stop_all") });
+  return out;
+}
+function qsScore(p, q) {
+  const words = q.split(/\s+/).filter(Boolean);
+  const hay = [p.name, `#${p.num}`, ...(p.tags || []).map((t) => `#${t}`), p.folder, p.status, p.notes,
+    p.last_ip, p.proxy_info ? `${p.proxy_info.host}:${p.proxy_info.port}` : "", p.login].filter(Boolean).join(" ").toLowerCase();
+  const name = p.name.toLowerCase();
+  let score = 0;
+  for (const w of words) {
+    const i = hay.indexOf(w);
+    if (i < 0) return 0;
+    const n = name.indexOf(w);   // a word found in the name counts most
+    score += n >= 0 ? (n === 0 || name[n - 1] === " " ? 6 : 4) : (hay[i - 1] === " " || hay[i - 1] === "#" ? 2 : 1);
+  }
+  if (words.length && p.name.toLowerCase().startsWith(words[0])) score += 3;
+  return score + (p.running ? 0.5 : 0);
+}
+function qsRender() {
+  const q = $("#qs-input").value.trim().toLowerCase();
+  const profiles = (q
+    ? S.profiles.map((p) => [qsScore(p, q), p]).filter(([sc]) => sc > 0).sort((a, b) => b[0] - a[0]).map(([, p]) => p)
+    : S.profiles.filter((p) => p.last_launch || p.running).sort((a, b) => (b.running - a.running) || (b.last_launch || "").localeCompare(a.last_launch || ""))
+  ).slice(0, 30);
+  const cmds = qsCommands().filter((c) => !q || c.title.toLowerCase().includes(q) || T(c.title).toLowerCase().includes(q));
+  S.qsItems = [...profiles.map((p) => ({ kind: "profile", p })), ...cmds];
+  S.qsIndex = Math.min(S.qsIndex || 0, Math.max(0, S.qsItems.length - 1));
+  const head = (t) => `<div class="qs-head">${esc(t)}</div>`;
+  let html = "";
+  S.qsItems.forEach((it, i) => {
+    if (i === 0 && it.kind === "profile") html += head(q ? "Профили" : "Недавние профили");
+    if (it.kind === "cmd" && (i === 0 || S.qsItems[i - 1].kind !== "cmd")) html += head("Команды");
+    const cls = `qs-item${i === S.qsIndex ? " active" : ""}`;
+    if (it.kind === "profile") {
+      const p = it.p;
+      const sub = [p.folder, (p.tags || []).map((t) => `#${t}`).join(" "), p.last_ip].filter(Boolean).join(" · ");
+      html += `<div class="${cls}" data-qs="${i}">${icon("users")}<div class="grow"><b translate="no">${esc(p.name)}</b> <span class="faint">#${p.num}</span>
+        <small class="muted" translate="no">${esc(sub)}</small></div>${p.running ? `<span class="status ok"><span class="dot"></span>Работает</span>` : ""}</div>`;
+    } else {
+      html += `<div class="${cls}" data-qs="${i}">${icon(it.icon)}<div class="grow"><b>${esc(it.title)}</b>${it.sub ? ` <small class="muted">${esc(it.sub)}</small>` : ""}</div></div>`;
+    }
+  });
+  $("#qs-list").innerHTML = html || `<p class="muted qs-empty">Ничего не найдено</p>`;
+  $(".qs-item.active", $("#qs-list"))?.scrollIntoView({ block: "nearest" });
+}
+function openQuickSearch() {
+  if (!$("#lock").hidden) return;
+  closeOverlays(); closeMenu();
+  S.qsIndex = 0; $("#qs-input").value = "";
+  $("#qs-overlay").hidden = false; qsRender();
+  setTimeout(() => $("#qs-input").focus(), 20);
+}
+function qsRun(i, edit = false) {
+  const it = S.qsItems?.[i];
+  if (!it) return;
+  $("#qs-overlay").hidden = true;
+  if (it.kind === "cmd") { it.run(); return; }
+  const p = it.p;
+  if (edit) { showPage("profiles"); openDrawer(p.id); return; }
+  menuAction(p.running || p.state === "queued" ? "stop" : "start", [p.id]);
+}
+function bindQuickSearch() {
+  $("#qs-input").addEventListener("input", () => { S.qsIndex = 0; qsRender(); });
+  $("#qs-input").addEventListener("keydown", (e) => {
+    const n = (S.qsItems || []).length;
+    if (e.key === "ArrowDown") { e.preventDefault(); S.qsIndex = n ? (S.qsIndex + 1) % n : 0; qsRender(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); S.qsIndex = n ? (S.qsIndex - 1 + n) % n : 0; qsRender(); }
+    else if (e.key === "Enter") { e.preventDefault(); qsRun(S.qsIndex, e.shiftKey); }
+  });
+  $("#qs-list").addEventListener("click", (e) => { const it = e.target.closest("[data-qs]"); if (it) qsRun(Number(it.dataset.qs), e.shiftKey); });
+  $("#qs-list").addEventListener("mousemove", (e) => {
+    const it = e.target.closest("[data-qs]");
+    if (!it || Number(it.dataset.qs) === S.qsIndex) return;
+    S.qsIndex = Number(it.dataset.qs);
+    $$(".qs-item", $("#qs-list")).forEach((x) => x.classList.toggle("active", x === it));
+  });
+  $("#qs-overlay").addEventListener("mousedown", (e) => { if (e.target.id === "qs-overlay") $("#qs-overlay").hidden = true; });
+  $("#qs-open").addEventListener("click", (e) => { e.preventDefault(); openQuickSearch(); });
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.code === "KeyK") {
+      e.preventDefault(); e.stopPropagation();
+      if ($("#qs-overlay").hidden) openQuickSearch(); else $("#qs-overlay").hidden = true;
+    }
+  }, true);
+}
+
 /* ---------------------------------------------------------------- boot */
-const UI_VERSION = "1.4.2";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
+const UI_VERSION = "1.5.0";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
 /* ---------------------------------------------------------------- 1.0: custom fields, templates, table import */
 async function loadMeta() {
   [S.fields, S.templates] = await Promise.all([call("list_custom_fields"), call("list_templates")]);
@@ -2312,8 +2561,8 @@ async function showThumb(el, pid) {
 
 /* ---------------------------------------------------------------- 1.1: overview */
 S.dashDays = 14;
-async function loadDash() {
-  const d = await call("dashboard", S.dashDays);
+async function loadDash(rebuild = false) {
+  const d = await call("dashboard", S.dashDays, rebuild === true);
   if (!d.ok) { $("#dash").innerHTML = `<p class="muted">${esc(d.error || "")}</p>`; return; }
   S.dash = d;
   renderDash(d);
@@ -2489,7 +2738,7 @@ function bindV11() {
   ["rot-mode", "rot-pool", "rot-country"].forEach((id) => $(`#${id}`).addEventListener(id === "rot-country" ? "input" : "change",
     () => renderRotation(S.profiles.find((x) => x.id === S.editing))));
   $("#be-rot-mode").addEventListener("change", renderBedit);
-  $("#dash-refresh").onclick = loadDash;
+  $("#dash-refresh").onclick = () => loadDash(true);
   $("#dash-range").addEventListener("click", (e) => {
     const b = e.target.closest("[data-days]"); if (!b) return;
     S.dashDays = Number(b.dataset.days); setSeg($("#dash-range"), "days", b.dataset.days); loadDash();
@@ -2527,6 +2776,7 @@ async function boot() {
   }
   S.colors = info.colors;
   S.native = !!info.native;
+  S.winLayout = !!info.windows_layout;
   try { $("#tz-list").innerHTML = Intl.supportedValuesOf("timeZone").map((z) => `<option value="${z}">`).join(""); } catch (_) { /* old engine */ }
   $("#btn-data-dir").title = info.data_dir;
   applyTheme(info.theme || "dark");
@@ -2545,6 +2795,7 @@ async function bootUnlocked() {
   await loadProfiles();
   S.proxies = await call("list_proxies");
   $("#cnt-proxies").textContent = S.proxies.length;
+  renderRentSummary();
   call("list_extensions").then((x) => { $("#cnt-ext").textContent = x.length; });
   loadScenarios();
   const loop = async () => { await pollState(); setTimeout(loop, document.hidden ? 4000 : 1000); };

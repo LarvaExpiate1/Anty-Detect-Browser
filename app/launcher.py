@@ -113,6 +113,7 @@ class BrowserSession(threading.Thread):
         self.thumbnails = True                # save a small screenshot of the window now and then
         self.chromium_path = ""               # Chrome/Edge to use for Chromium profiles ("" = auto)
         self.default_url = ""                 # start page when the profile has none ("" = blank tab)
+        self.driver_pid = 0                   # Playwright driver process: the browser window belongs to its tree
         self.pre_launch = None                # callable(pid) -> error text or "": e.g. "open on another PC"
 
     def stop(self) -> None:
@@ -132,6 +133,9 @@ class BrowserSession(threading.Thread):
             self._commands.put((cmd, kwargs, Future()))
 
     def _do(self, ctx, name: str, kw: Dict[str, Any]) -> Any:
+        if name == "apply_cookies":   # cookies queued for this profile: put them into the open window now
+            self._apply_cookies(ctx)
+            return None
         if name == "sync_apply":
             if self.sync_follower is not None:
                 self.sync_follower.apply(ctx, kw["ev"])
@@ -362,6 +366,7 @@ class BrowserSession(threading.Thread):
             else:
                 cm = Camoufox(**build_options(self.profile, proxy, port, self.addons, self.headless, ip))
             with cm as ctx:
+                self.driver_pid = getattr(ctx, "_anty_driver_pid", 0) or driver_pid(getattr(cm, "_playwright", None))
                 closed = threading.Event()
                 ctx.on("close", lambda *_: closed.set())
                 ctx.on("response", self._count)
@@ -436,6 +441,15 @@ class BrowserSession(threading.Thread):
             except Exception:  # noqa: BLE001
                 traceback.print_exc()
             self.on_status(self.profile.id, f"ошибка: {self.error}" if self.error else "остановлен")
+
+
+def driver_pid(pw: Any) -> int:
+    """Process id of the Playwright driver behind a sync Playwright object (0 if unknown). The browser of a
+    profile is a child of it, which lets windows.py find the windows of one profile."""
+    try:
+        return int(pw._impl_obj._connection._transport._proc.pid)
+    except Exception:  # noqa: BLE001  internal attribute: may change between Playwright versions
+        return 0
 
 
 def _title(page) -> str:

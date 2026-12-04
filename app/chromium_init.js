@@ -66,11 +66,15 @@
 
   // --- canvas: a faint, stable per-profile change of the pixels a page reads back
   if (C.noise && self.CanvasRenderingContext2D) {
+    // About one pixel in 32 changes by one step. Instead of hashing every pixel, jump between the changed
+    // ones: the jumps come from the profile seed, so the same image always gets the same noise.
     const touch = (data) => {
-      for (let i = 0; i < data.length; i += 4) {
-        if (!data[i + 3]) continue;
-        const k = Math.imul(C.seed ^ i, 2654435761) >>> 0;
-        if ((k & 31) === 0) data[i + (k >> 5) % 3] ^= 1;
+      const n = data.length >> 2;
+      let k = Math.imul(C.seed, 2654435761) >>> 0;
+      for (let p = C.seed % 17; p < n; p += 16 + (k & 31)) {
+        k = Math.imul(k ^ p, 2654435761) >>> 0;
+        const i = p << 2;
+        if (data[i + 3]) data[i + (k >>> 8) % 3] ^= 1;
       }
     };
     const getImageData = CanvasRenderingContext2D.prototype.getImageData;

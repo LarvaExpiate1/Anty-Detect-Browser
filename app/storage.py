@@ -48,6 +48,7 @@ def _write_json(path: Path, data: Any, indent: Optional[int] = 2) -> None:
 
 # who is working on this PC ("Анна · Office-PC"): written into journal entries in a team
 ACTOR = ""
+EVENT_HOOK = None   # callable(profile_id, entry): counts journal entries for the overview (stats.DailyStats)
 
 @dataclass
 class Profile:
@@ -125,7 +126,13 @@ class Profile:
         `extra`: small machine-readable values for statistics (e.g. bytes=...)."""
         if ACTOR and "by" not in extra:
             extra["by"] = ACTOR
-        line = json.dumps({"t": _now(), "kind": kind, "text": text[:300], **extra}, ensure_ascii=False)
+        entry = {"t": _now(), "kind": kind, "text": text[:300], **extra}
+        line = json.dumps(entry, ensure_ascii=False)
+        if EVENT_HOOK is not None:
+            try:
+                EVENT_HOOK(self.id, entry)
+            except Exception:  # noqa: BLE001  statistics must never break the journal
+                pass
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
             with open(self.journal_path, "a", encoding="utf-8") as f:
@@ -559,6 +566,7 @@ class Settings:
         "thumbnails": True,          # keep a small screenshot of each profile window
         "chromium_path": "",         # Chrome/Edge for Chromium profiles; "" = found automatically
         "default_start_url": "https://www.google.com/",  # start page of profiles without their own; "" = blank
+        "window_groups": [],         # [{id, name, ids, layout: grid|cascade|saved|none, rects: {pid: [x, y, w, h]}}]
         "team_lock": True,           # with sync on: mark open profiles in the storage, other PCs wait
         "team_user": "",             # employee name, written into journal entries
         "operator_mode": False,      # restricted mode for staff (see api.OPERATOR_ALLOWED)

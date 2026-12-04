@@ -84,7 +84,7 @@
           <p class="subtitle">Изолированные браузеры: свой отпечаток, cookies и прокси у каждого</p>
         </div>
         <div class="top-actions">
-          <label class="search"><span data-icon="search"></span><input id="search" placeholder="Поиск по названию, прокси, тегам…"></label>
+          <label class="search"><span data-icon="search"></span><input id="search" placeholder="Поиск по названию, прокси, тегам…"><kbd class="qs-hint" id="qs-open" title="Быстрый поиск по всему приложению">Ctrl K</kbd></label>
           <button class="btn btn-ghost" id="btn-sync" title="Повторять действия одного профиля в других"><span data-icon="sync"></span><span class="lbl">Синхронизатор</span></button>
           <button class="btn btn-ghost" id="btn-windows" title="Разложить окна запущенных профилей"><span data-icon="grid"></span><span class="lbl">Окна</span></button>
           <button class="btn btn-ghost" id="btn-import-top" title="Импорт профиля из файла"><span data-icon="upload"></span><span class="lbl">Импорт</span></button>
@@ -120,7 +120,7 @@
       <header class="topbar">
         <div>
           <h1>Прокси</h1>
-          <p class="subtitle">Сохранённые прокси. Их можно выбрать при создании профиля</p>
+          <p class="subtitle">Сохранённые прокси. Их можно выбрать при создании профиля<span id="px-costs"></span></p>
         </div>
         <div class="top-actions">
           <button class="btn btn-ghost" id="btn-px-sources" title="Списки прокси по ссылке от провайдера"><span data-icon="download"></span>Источники</button>
@@ -132,7 +132,7 @@
         <table class="table">
           <thead><tr>
             <th class="col-check"><label class="check"><input type="checkbox" id="check-all-px"><span></span></label></th>
-            <th>Прокси</th><th>Статус</th><th>Внешний IP</th><th>Тип IP / провайдер</th><th>Профилей</th><th class="col-actions"></th>
+            <th>Прокси</th><th>Статус</th><th>Внешний IP</th><th>Тип IP / провайдер</th><th>Аренда</th><th>Профилей</th><th class="col-actions"></th>
           </tr></thead>
           <tbody id="proxies-body"></tbody>
         </table>
@@ -795,6 +795,11 @@
         <label class="field"><span>Логин</span><input id="pxe-user" autocomplete="off"></label>
         <label class="field"><span>Пароль</span><div class="inline"><input id="pxe-pass" type="password" autocomplete="new-password"><button type="button" class="btn btn-ghost" id="pxe-eye" title="Показать"><span data-icon="eye"></span></button></div></label>
       </div>
+      <div class="row2 pxe-rent">
+        <label class="field"><span>Цена</span><input id="pxe-price" inputmode="decimal" autocomplete="off" placeholder="0"></label>
+        <label class="field pxe-cur"><span>Валюта</span><select id="pxe-currency"><option>₽</option><option>$</option><option>€</option><option>₴</option><option>₸</option></select></label>
+        <label class="field"><span>Оплачен до</span><input id="pxe-expires" type="date"></label>
+      </div>
       <p class="hint small" id="pxe-note"></p>
       <p class="err-text small" id="pxe-err" hidden></p>
     </div>
@@ -807,6 +812,65 @@
   </div>
 </div>
 
+<!-- modal: window groups -->
+<div class="overlay center" id="grp-overlay" hidden>
+  <div class="modal wide-ish">
+    <div class="drawer-head"><h2>Группы окон</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
+    <div class="modal-body">
+      <p class="hint small">Группа запускает набор профилей одной кнопкой и раскладывает их окна: сеткой, каскадом или так, как вы их однажды расставили.</p>
+      <div id="grp-list"></div>
+      <div class="set-card grp-form">
+        <h3 id="grp-form-title">Новая группа</h3>
+        <label class="field"><span>Название</span><input id="grp-name" placeholder="Например: Утренние аккаунты"></label>
+        <div class="field"><span>Профили <small class="faint" id="grp-count"></small></span>
+          <label class="search grp-filter"><span data-icon="search"></span><input id="grp-filter" placeholder="Найти профиль…"></label>
+          <div class="sync-list" id="grp-profiles"></div></div>
+        <div class="field"><span>Раскладка окон</span>
+          <div class="segmented small" id="grp-layout">
+            <button type="button" data-v="grid">Сеткой</button>
+            <button type="button" data-v="cascade">Каскадом</button>
+            <button type="button" data-v="saved">Как запомнено</button>
+            <button type="button" data-v="none">Не трогать</button>
+          </div></div>
+        <label class="check-row" id="grp-remember-row"><input type="checkbox" id="grp-remember">Запомнить, где сейчас стоят окна этих профилей</label>
+        <p class="hint small" id="grp-win-note" hidden>Раскладка окон работает только в Windows: здесь группа просто запустит профили.</p>
+        <div class="grp-actions">
+          <button class="btn btn-ghost" id="grp-new" hidden>Отмена</button>
+          <button class="btn btn-primary" id="grp-save"><span data-icon="check"></span>Сохранить группу</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- quick search (Ctrl+K) -->
+<div class="overlay center qs-overlay" id="qs-overlay" hidden>
+  <div class="modal qs" role="dialog">
+    <label class="qs-input"><span data-icon="search"></span><input id="qs-input" autocomplete="off" placeholder="Профиль, тег, IP, прокси или команда…"><kbd>Esc</kbd></label>
+    <div class="qs-list" id="qs-list"></div>
+    <div class="qs-foot"><span><kbd>↑</kbd><kbd>↓</kbd> выбор</span><span><kbd>Enter</kbd> запустить или остановить</span><span><kbd>Shift</kbd>+<kbd>Enter</kbd> изменить</span></div>
+  </div>
+</div>
+
+<!-- modal: rent of several proxies -->
+<div class="overlay center" id="rent-overlay" hidden>
+  <div class="modal">
+    <div class="drawer-head"><h2 id="rent-title">Аренда прокси</h2><button class="icon-btn" data-close><span data-icon="x"></span></button></div>
+    <div class="modal-body">
+      <div class="row2 pxe-rent">
+        <label class="field"><span>Цена за один</span><input id="rent-price" inputmode="decimal" autocomplete="off" placeholder="не менять"></label>
+        <label class="field pxe-cur"><span>Валюта</span><select id="rent-currency"><option>₽</option><option>$</option><option>€</option><option>₴</option><option>₸</option></select></label>
+        <label class="field"><span>Оплачен до</span><input id="rent-expires" type="date"></label>
+      </div>
+      <p class="hint small">Пустое поле не меняется. За день до окончания придёт напоминание в Telegram (уведомления «Прокси»), а строка в таблице подсветится.</p>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button class="btn btn-primary" id="rent-save"><span data-icon="check"></span>Сохранить</button>
+    </div>
+  </div>
+</div>
+
 <!-- modal: fingerprint check report -->
 <div class="overlay center" id="fpr-overlay" hidden>
   <div class="modal wide">
@@ -815,7 +879,8 @@
       <div class="fpr-wait" id="fpr-wait"><span class="spinner"></span><span id="fpr-msg">Запускаю проверку…</span></div>
       <div id="fpr-body" hidden>
         <div class="fpr-head"><div class="fpr-score" id="fpr-score"></div>
-          <div class="grow"><b id="fpr-verdict"></b><div class="muted small" id="fpr-sub"></div></div></div>
+          <div class="grow"><b id="fpr-verdict"></b><div class="muted small" id="fpr-sub"></div></div>
+          <button class="btn btn-primary btn-sm" id="fpr-fixall" hidden><span data-icon="check"></span>Исправить всё</button></div>
         <table class="table fpr-table"><tbody id="fpr-rows"></tbody></table>
       </div>
       <p class="err-text" id="fpr-err" hidden></p>

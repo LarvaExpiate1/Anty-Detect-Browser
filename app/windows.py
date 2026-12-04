@@ -1,7 +1,9 @@
 """Arrange the browser windows of running profiles on the screen (Windows only).
 
-Camoufox windows are found as visible top-level "MozillaWindowClass" windows that belong to
-processes started by this app (its process tree), so other Firefox windows are never touched.
+Browser windows are visible top-level "MozillaWindowClass" (Camoufox) or "Chrome_WidgetWin_1"
+(Chrome/Edge) windows that belong to processes started by this app (its process tree), so the
+user's own Firefox or Chrome windows are never touched. Each profile runs its own Playwright
+driver, so the windows of one profile are the ones under that driver's process.
 Note: resizing a window changes the page's real viewport; sites can compare it with the
 screen size from the fingerprint, so tile only when you need to watch many profiles at once.
 """
@@ -75,8 +77,11 @@ if SUPPORTED:
                     stack.append(c)
         return out
 
-    def browser_windows() -> List[int]:
-        pids = _descendants(os.getpid())
+    _CLASSES = ("MozillaWindowClass", "Chrome_WidgetWin_1")
+
+    def browser_windows(root: int = 0) -> List[int]:
+        """Top-level browser windows started by this app, or only under the process `root`."""
+        pids = _descendants(root or os.getpid())
         found: List[int] = []
         cls = ctypes.create_unicode_buffer(64)
 
@@ -87,7 +92,8 @@ if SUPPORTED:
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             if pid.value in pids:
                 user32.GetClassNameW(hwnd, cls, 64)
-                if cls.value == "MozillaWindowClass":
+                # Chrome also has invisible helper windows of this class; real ones have a title
+                if cls.value in _CLASSES and user32.GetWindowTextLengthW(hwnd) > 0:
                     found.append(hwnd)
             return True
 
@@ -99,16 +105,40 @@ if SUPPORTED:
         user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0)  # SPI_GETWORKAREA
         return r.left, r.top, r.right - r.left, r.bottom - r.top
 
-    def arrange(mode: str = "grid") -> int:
-        wins = browser_windows()
+    def get_rect(hwnd: int) -> Tuple[int, int, int, int]:
+        r = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(r))
+        return r.left, r.top, r.right - r.left, r.bottom - r.top
+
+    def place(hwnd: int, rect: Tuple[int, int, int, int], front: bool = False) -> None:
+        x, y, w, h = (int(v) for v in rect)
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE (un-maximize first)
+        user32.MoveWindow(hwnd, x, y, w, h, True)
+        if front:
+            user32.SetForegroundWindow(hwnd)
+
+    def arrange_windows(wins: List[int], mode: str = "grid") -> int:
         left, top, width, height = work_area()
         rects = (cascade if mode == "cascade" else grid)(len(wins), width, height, left, top)
-        for hwnd, (x, y, w, h) in zip(wins, rects):
-            user32.ShowWindow(hwnd, 9)  # SW_RESTORE (un-maximize first)
-            user32.MoveWindow(hwnd, x, y, w, h, True)
-            if mode == "cascade":
-                user32.SetForegroundWindow(hwnd)
+        for hwnd, rect in zip(wins, rects):
+            place(hwnd, rect, front=mode == "cascade")
         return len(wins)
-else:
+
     def arrange(mode: str = "grid") -> int:
+        return arrange_windows(browser_windows(), mode)
+
+    def main_window(root: int) -> int:
+        """The first browser window of one profile (0 if none yet)."""
+        wins = browser_windows(root) if root else []
+        return wins[0] if wins else 0
+else:
+    def _unsupported(*_a, **_k):
         raise RuntimeError("Раскладка окон работает только в Windows")
+
+    arrange = arrange_windows = get_rect = place = _unsupported
+
+    def browser_windows(root: int = 0) -> List[int]:
+        return []
+
+    def main_window(root: int) -> int:
+        return 0

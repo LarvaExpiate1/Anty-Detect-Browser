@@ -17,7 +17,9 @@ The owner speaks Russian: answer in Russian, keep UI strings in Russian (English
 |---|---|
 | `main.py` | Entry point: single instance, pywebview window, `--selftest` (CI runs it on the built exe/app) |
 | `app/__init__.py` | `__version__` |
-| `app/api.py` | **Everything the UI calls.** Class `Api`: each public method is callable from JS as `pywebview.api.<name>()` |
+| `app/api.py` | **Everything the UI calls.** Class `Api` (constructor, callbacks, `_guard` wrapping): each public method is callable from JS as `pywebview.api.<name>()` |
+| `app/apimix/` | The `Api` methods by area, one mixin per file: `profiles`, `browser` (launch, rotation, overview, groups, fingerprint check), `automation`, `proxies` (incl. rent), `team` (sync, locks, Telegram), `system`. `common.py` holds the shared imports, constants and helpers |
+| `app/stats.py` | Daily counters for the overview (`stats.json`), fed by `storage.EVENT_HOOK` on every journal entry |
 | `app/launcher.py` | `Launcher` plus `BrowserSession` (one thread per open profile, Playwright command queue, tab saving, thumbnails, cookies) |
 | `app/chromium.py`, `app/chromium_init.js` | Chrome/Edge engine: find the browser, fingerprint (`chromium.json`), launch args, JS patches (navigator, screen, WebGL, canvas/audio noise) |
 | `app/fpconfig.py` | Camoufox fingerprint settings (real/noise/manual/off) → Camoufox options |
@@ -36,7 +38,9 @@ The owner speaks Russian: answer in Russian, keep UI strings in Russian (English
 ## Rules that bite (read before changing code)
 
 - **`Api` attributes:** anything that is not an API method must start with `_`. pywebview walks the public attributes, and walking the native window hangs the app.
-- **API method wrapping:** every public `Api` method is wrapped by `_guard` at the bottom of `api.py`, which refuses calls while the app is locked and admin-only calls in operator mode.
+- **API method wrapping:** every public `Api` method, including the ones inherited from `app/apimix/`, is wrapped by `_guard` at the bottom of `api.py`, which refuses calls while the app is locked and admin-only calls in operator mode.
+  - A new method goes into the mixin of its area. Import what it needs from `.common`; add a new shared import to `common.py` and its `__all__`.
+  - Local imports inside mixin methods are `from .. import x` (the mixins live one package down).
   - When you add a method an operator may call, add it to `OPERATOR_ALLOWED`; for profile fields, use `OPERATOR_EDIT`.
   - `_trusted` (thread-local) marks REST API threads.
 - **Playwright is not thread-safe.** Everything that touches a browser runs in that profile's `BrowserSession` thread, sent through its command queue (`BrowserSession.command()`, drained by `_drain`; from the API: `_api_command`). Never call Playwright from the API thread.
@@ -87,7 +91,7 @@ ruff check app tests
    It should have 3 assets: `RRK-Browser-Setup-x.y.z.exe`, `RRK-Browser-macOS-arm64-x.y.z.zip`, `RRK-Browser-Linux-x64-x.y.z.tar.gz`.
 6. Update the README when a feature is user-visible.
 
-## What exists now (1.4.2)
+## What exists now (1.5.0)
 
 - **Profiles:**
   - folders, tags, colors, statuses, notes, custom fields, templates, trash, journal (with author and PC);
@@ -102,7 +106,11 @@ ruff check app tests
   - HTTP/SOCKS5 with auth (local bridge), checking, IP quality, history, traffic;
   - change-IP URL; rotation from a pool by time or per launch.
 - **Automation:** scenarios (no code, recorder, human mode), Python scripts, synchronizer, warm-up, scheduler, REST API, Telegram bot.
-- **Overview page:** launches, errors, traffic and bans per day; live window thumbnails.
+- **Overview page:** launches, errors, traffic and bans per day (from `stats.py` counters, recount with the refresh button); live window thumbnails.
+- **Quick search** (`Ctrl+K`, `app.js` section 1.5): profiles and commands.
+- **Window groups:** `window_groups` setting; each session knows its Playwright driver pid (`BrowserSession.driver_pid`), `windows.main_window(pid)` finds that profile's window (Camoufox and Chrome/Edge). Layout on Windows only.
+- **Proxy rent:** `price`, `currency`, `expires` on saved proxies; `_rent_loop` reminds through Telegram (`proxy` notifications) a day before.
+- **Fingerprint check:** rows carry `how` (advice) and `fix` (`timezone`, `webrtc`, `locale:xx-YY`, `regenerate`), applied by `fp_fix`.
 - **Team work:**
   - sync between PCs (folder/WebDAV, encrypted);
   - a lock so one profile is not open on two PCs;
@@ -111,11 +119,9 @@ ruff check app tests
 
 ## Ideas for next steps and known weak spots
 
-- **Big files:** `api.py` (~2700 lines) and `app.js` (~2500 lines) do everything. Splitting `api.py` into mixins by area (profiles, proxies, automation, team, cloud) would make changes safer. Keep the `_guard` wrapping working.
-- **Canvas noise:** `chromium_init.js` `touch()` walks every pixel on `getImageData`/`toDataURL`. That is fine for small canvases but costs on big ones; a stride over pixels would be cheaper (it must stay stable per profile).
-- **Cookies on a running profile:**
-  - Cookies added while a profile runs are applied on the next launch only. They could be sent to the open window through the session queue.
-  - Exporting cookies from a Chromium profile works only while it is running.
-- **`dashboard()`** reads all journals (cached for 20 s). With thousands of profiles, keep daily counters instead.
+- **Big files:** `app.js` (~2800 lines) still does all UI logic; it could be split into ES modules by page (loaded as plain scripts, no bundler).
+- **Search engine for Chrome/Edge:** not done on purpose. Chrome keeps the default search engine in protected preferences (signed per machine on Windows/macOS); editing `Preferences` makes Chrome reset it and show a warning. Policies would change the user's own Chrome too.
+- **Cookies of a stopped Chromium profile:** exporting them works only while it runs (Chrome encrypts the cookie database).
+- **Window groups:** `driver_pid` reads a private Playwright attribute (`_impl_obj._connection._transport._proc`); if a Playwright update breaks it, groups still launch but cannot place windows.
 - **Builds:** there is no macOS Intel (x86_64) build and no code signing (Windows SmartScreen and macOS Gatekeeper warn on first start; the README shows `xattr -cr` for macOS).
 - **Leftover ruff warnings** (style only): `zip()` without `strict`, `subprocess.run` without `check`, a mutable class default in `storage.py`.

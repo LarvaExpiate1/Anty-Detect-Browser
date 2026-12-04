@@ -332,6 +332,9 @@ def launch(profile: Profile, proxy: Optional[ProxyInfo], bridge_port: int = 0, h
 
     with sync_playwright() as pw:
         ctx = pw.chromium.launch_persistent_context(**kw)
+        from .launcher import driver_pid
+
+        ctx._anty_driver_pid = driver_pid(pw)
         try:
             ctx.add_init_script(INIT_JS.replace("__CFG__", json.dumps(cfg)))
 

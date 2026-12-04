@@ -146,14 +146,17 @@ def build_report(fp: Dict[str, Any], os_name: str, proxy_ip: str, country: str, 
     """Checks: list of {name, value, level (ok|warn|fail), note}."""
     rows: List[Dict[str, str]] = []
 
-    def add(name: str, value: Any, level: str, note: str = "") -> None:
-        rows.append({"name": name, "value": str(value if value is not None else "—")[:160], "level": level, "note": note})
+    def add(name: str, value: Any, level: str, note: str = "", fix: str = "", how: str = "") -> None:
+        """fix: an action fp_fix() can apply; how: what the user can do about it."""
+        rows.append({"name": name, "value": str(value if value is not None else "—")[:160], "level": level, "note": note,
+                     "fix": fix if level != "ok" else "", "how": how if level != "ok" else ""})
 
     ip = fp.get("ip") or ""
     if not ip:
         add("IP в браузере", "не удалось узнать", "warn", "сайт проверки IP не ответил")
     elif proxy_ip and ip != proxy_ip:
-        add("IP в браузере", ip, "fail", f"не совпадает с IP прокси {proxy_ip}")
+        add("IP в браузере", ip, "fail", f"не совпадает с IP прокси {proxy_ip}",
+            how="Прокси сменил IP после проверки (ротация) или трафик идёт мимо него. Проверьте прокси и запустите проверку ещё раз")
     else:
         add("IP в браузере", ip + (f" ({country})" if country else ""), "ok")
 
@@ -161,13 +164,15 @@ def build_report(fp: Dict[str, Any], os_name: str, proxy_ip: str, country: str, 
     if fp.get("webrtc_off") or webrtc_blocked:
         add("WebRTC", "отключён", "ok", "некоторые сайты считают отключённый WebRTC подозрительным")
     elif leaks:
-        add("WebRTC", ", ".join(leaks), "fail", "утечка: сайт видит другой IP")
+        add("WebRTC", ", ".join(leaks), "fail", "утечка: сайт видит другой IP", fix="webrtc",
+            how="Подменять WebRTC адресом прокси, а если утечка останется, отключить WebRTC")
     else:
         add("WebRTC", ", ".join(fp.get("webrtc") or []) or "без внешних адресов", "ok")
 
     btz = fp.get("tz") or ""
     if tz and btz and btz != tz:
-        add("Часовой пояс", btz, "fail", f"у IP прокси пояс {tz}")
+        add("Часовой пояс", btz, "fail", f"у IP прокси пояс {tz}", fix="timezone",
+            how="Брать часовой пояс по IP прокси")
     else:
         add("Часовой пояс", btz, "ok" if btz else "warn")
 
@@ -175,26 +180,29 @@ def build_report(fp: Dict[str, Any], os_name: str, proxy_ip: str, country: str, 
     want = _COUNTRY_LANG.get((country or "").upper())
     primary = (langs[0] if langs else fp.get("language") or "").split("-")[0].lower()
     if want and primary and primary != want and want not in [l.split("-")[0].lower() for l in langs[:3]]:
-        add("Язык", ", ".join(langs), "warn", f"для страны {country} обычно {want}")
+        add("Язык", ", ".join(langs), "warn", f"для страны {country} обычно {want}",
+            fix=f"locale:{want}-{country.upper()}", how=f"Поставить язык {want}-{country.upper()}")
     else:
         add("Язык", ", ".join(langs) or fp.get("language"), "ok")
 
     ua = fp.get("ua") or ""
     need = _OS_UA.get(os_name, "")
     add("User-Agent", ua, "ok" if (not need or need in ua) else "fail",
-        "" if (not need or need in ua) else f"ОС профиля {os_name}, а в UA другая")
+        "" if (not need or need in ua) else f"ОС профиля {os_name}, а в UA другая", fix="regenerate",
+        how="Создать отпечаток заново под ОС профиля")
     plat = fp.get("platform") or ""
     plat_ok = {"windows": "Win", "macos": "Mac", "linux": "Linux"}.get(os_name, "") in plat
-    add("Платформа", plat, "ok" if plat_ok else "warn")
+    add("Платформа", plat, "ok" if plat_ok else "warn", fix="regenerate", how="Создать отпечаток заново под ОС профиля")
 
     add("webdriver", "true" if fp.get("webdriver") else "false", "fail" if fp.get("webdriver") else "ok",
-        "сайт видит автоматизацию" if fp.get("webdriver") else "")
+        "сайт видит автоматизацию" if fp.get("webdriver") else "",
+        how="Обновите приложение; если не помогло, напишите нам: признак автоматизации должен быть скрыт")
 
     sc = fp.get("screen") or [0, 0, 0, 0, 0]
     win = fp.get("window") or [0, 0, 0, 0]
     bad_screen = sc[0] and win[2] and (win[2] > sc[0] + 16 or win[3] > sc[1] + 16)
     add("Экран", f"{sc[0]}×{sc[1]}, окно {win[2]}×{win[3]}, DPR {fp.get('dpr')}", "warn" if bad_screen else "ok",
-        "окно больше экрана" if bad_screen else "")
+        "окно больше экрана" if bad_screen else "", how="Не растягивайте окно больше экрана профиля или выберите экран побольше")
 
     cores = fp.get("cores") or 0
     add("Процессор / память", f"{cores} ядер" + (f", {fp.get('memory')} ГБ" if fp.get("memory") else ""),
@@ -204,14 +212,17 @@ def build_report(fp: Dict[str, Any], os_name: str, proxy_ip: str, country: str, 
     gl_txt = " / ".join(x for x in gl if x) if gl else ""
     gl_bad = bool(gl_txt) and (("Apple" in gl_txt) != (os_name == "macos") and "Apple" in gl_txt)
     add("WebGL", gl_txt or "недоступен", "warn" if (not gl_txt or gl_bad or "SwiftShader" in gl_txt) else "ok",
-        "видеокарта не похожа на ОС профиля" if gl_bad else ("программный рендер" if "SwiftShader" in gl_txt else ""))
+        "видеокарта не похожа на ОС профиля" if gl_bad else ("программный рендер" if "SwiftShader" in gl_txt else ""),
+        fix="regenerate" if gl_bad else "",
+        how="Создать отпечаток заново" if gl_bad else "Включите аппаратное ускорение видеокарты или обновите драйвер")
 
     add("Canvas", fp.get("canvas") or "—", "ok" if fp.get("canvas") else "warn")
     fonts = fp.get("fonts") or []
     mac_fonts = {"Menlo", "Helvetica Neue", "San Francisco"} & set(fonts)
     win_fonts = {"Segoe UI", "Calibri", "Tahoma"} & set(fonts)
     font_bad = (os_name == "windows" and mac_fonts and not win_fonts) or (os_name == "macos" and win_fonts and not mac_fonts)
-    add("Шрифты", ", ".join(fonts) or "—", "warn" if font_bad else "ok", "набор шрифтов от другой ОС" if font_bad else "")
+    add("Шрифты", ", ".join(fonts) or "—", "warn" if font_bad else "ok", "набор шрифтов от другой ОС" if font_bad else "",
+        how="Движок Chrome/Edge показывает шрифты этого ПК: выберите в профиле ту же ОС, что у компьютера, или движок Camoufox")
     return rows
 
 
