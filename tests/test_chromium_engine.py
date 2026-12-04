@@ -71,3 +71,31 @@ def test_live_session(tmp_path, monkeypatch):
     lau.stop(p.id)
     assert done.wait(30)
     assert status["s"] == "остановлен", status
+
+
+def test_start_page_and_flags():
+    from app.launcher import startup_urls
+
+    browser = {"kind": "chrome", "path": "/x/chrome", "version": "131.0.6778.86"}
+    kw, _, _ = chromium.build(Profile(name="f", geoip=False), browser, None, 0, False, "")
+    # Playwright's test switches that make Chrome show warning bars are dropped
+    for flag in ("--enable-automation", "--enable-unsafe-swiftshader", "--disable-popup-blocking"):
+        assert flag in kw["ignore_default_args"]
+    g = "https://www.google.com/"
+    assert startup_urls(Profile(name="a"), g) == [g]
+    assert startup_urls(Profile(name="a"), "") == []
+    assert startup_urls(Profile(name="a"), "about:blank") == []
+    assert startup_urls(Profile(name="a", start_url="https://x.com"), g) == ["https://x.com"]
+    assert startup_urls(Profile(name="a", restore_tabs=True, saved_tabs=["https://y.com"]), g) == ["https://y.com"]
+
+
+def test_mark_clean_exit(tmp_path):
+    import json
+
+    f = tmp_path / "Default" / "Preferences"
+    f.parent.mkdir()
+    f.write_text(json.dumps({"profile": {"exit_type": "Crashed", "exited_cleanly": False}, "x": 1}))
+    chromium.mark_clean_exit(tmp_path)
+    data = json.loads(f.read_text())
+    assert data["profile"]["exit_type"] == "Normal" and data["profile"]["exited_cleanly"] is True and data["x"] == 1
+    chromium.mark_clean_exit(tmp_path / "missing")  # no profile yet: nothing happens

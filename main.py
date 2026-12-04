@@ -77,6 +77,18 @@ def selftest() -> int:
     return 0
 
 
+def _window_size(webview) -> tuple:
+    """1320x820, but never bigger than the screen (a laptop with 125-150 % scaling has ~1100x620)."""
+    width, height = 1320, 820
+    try:
+        screen = webview.screens[0]
+        width = max(800, min(width, int(screen.width) - 40))
+        height = max(520, min(height, int(screen.height) - 80))   # room for the taskbar and title bar
+    except Exception:  # noqa: BLE001  screen size unknown: keep the default
+        pass
+    return width, height
+
+
 def main() -> None:
     _redirect_output()
     if "--selftest" in sys.argv:
@@ -90,13 +102,14 @@ def main() -> None:
 
     _clear_stale_webview_cache()
     api = Api()
+    width, height = _window_size(webview)
     window = webview.create_window(
         "RRK Browser",
         url=str(paths.WEB_DIR / "index.html"),
         js_api=api,
-        width=1320,
-        height=820,
-        min_size=(1060, 640),
+        width=width,
+        height=height,
+        min_size=(800, 520),
         background_color="#0e1016",
         text_select=False,
     )

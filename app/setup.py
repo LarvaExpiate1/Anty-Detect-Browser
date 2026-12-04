@@ -59,6 +59,9 @@ def apply_search_engine(default: str) -> bool:
     return changed
 
 
+RETRY_SECONDS = 600  # retry a failed download after a network error
+
+
 class BrowserSetup:
     def __init__(self) -> None:
         self.search_engine = "DuckDuckGo"
@@ -66,6 +69,7 @@ class BrowserSetup:
         self.message = "Проверяю браузер…"
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        self._retries = 0           # automatic retries after a network error
 
     def status(self) -> Dict[str, Any]:
         return {"state": self.state, "message": self.message}
@@ -117,4 +121,34 @@ class BrowserSetup:
             self._set("ready", "Браузер готов")
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
-            self._set("error", f"Не удалось подготовить браузер: {str(exc).splitlines()[0][:220]}")
+            self._set("error", self._explain(exc))
+            # network trouble passes by itself (GitHub's limit resets within an hour): try again later
+            if self._network_error(exc) and self._retries < 6:
+                self._retries += 1
+                t = threading.Timer(RETRY_SECONDS, lambda: self.state == "error" and self.start())
+                t.daemon = True
+                t.start()
+        else:
+            self._retries = 0
+
+    @staticmethod
+    def _network_error(exc: BaseException) -> bool:
+        import requests
+
+        return isinstance(exc, (requests.RequestException, OSError, TimeoutError))
+
+    @staticmethod
+    def _explain(exc: BaseException) -> str:
+        """A message the user can act on instead of a raw HTTP error."""
+        import requests
+
+        text = str(exc).splitlines()[0][:220] if str(exc) else type(exc).__name__
+        code = getattr(getattr(exc, "response", None), "status_code", 0)
+        tail = f" Повторю сам через {RETRY_SECONDS // 60} мин. Профили на Chrome/Edge работают и без него."
+        if code in (403, 429) or "rate limit" in text.lower():
+            return ("Не удалось скачать браузер Camoufox: GitHub временно ограничил запросы с вашего IP "
+                    "(лимит 60 в час, часто бывает с VPN или общим IP). Подождите или смените VPN и нажмите «Повторить»."
+                    + tail)
+        if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+            return "Не удалось скачать браузер Camoufox: нет связи с GitHub. Проверьте интернет или VPN." + tail
+        return f"Не удалось подготовить браузер: {text}"

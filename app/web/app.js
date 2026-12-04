@@ -244,7 +244,7 @@ function renderFolders() {
   const box = $("#folders");
   if (!names.length) { box.innerHTML = ""; return; }
   const none = S.profiles.filter((p) => !p.folder).length;
-  const item = (key, label, n, editable) => `<a class="folder-item ${S.folder === key && S.page === "profiles" ? "active" : ""}" data-folder="${esc(key)}">
+  const item = (key, label, n, editable) => `<a class="folder-item ${S.folder === key && S.page === "profiles" ? "active" : ""}" data-folder="${esc(key)}" title="${esc(label)}">
       ${icon("folder")}<span class="fname"${editable ? ' translate="no"' : ""}>${esc(label)}</span>${editable ? `<button class="fedit" data-frename title="Переименовать">${icon("edit")}</button>` : ""}<span class="nav-count">${n}</span></a>`;
   box.innerHTML = names.map((n) => item(n, n, S.profiles.filter((p) => p.folder === n).length, true)).join("")
     + (none ? item("", "Без папки", none, false) : "");
@@ -2076,7 +2076,7 @@ function bind() {
 }
 
 /* ---------------------------------------------------------------- boot */
-const UI_VERSION = "1.4.1";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
+const UI_VERSION = "1.4.2";   // must equal app/__init__.py (tests check it): a cached old UI is detected by this
 /* ---------------------------------------------------------------- 1.0: custom fields, templates, table import */
 async function loadMeta() {
   [S.fields, S.templates] = await Promise.all([call("list_custom_fields"), call("list_templates")]);

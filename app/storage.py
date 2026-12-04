@@ -558,6 +558,7 @@ class Settings:
         "templates": [],             # [{id, name, data: {profile settings}, created}]
         "thumbnails": True,          # keep a small screenshot of each profile window
         "chromium_path": "",         # Chrome/Edge for Chromium profiles; "" = found automatically
+        "default_start_url": "https://www.google.com/",  # start page of profiles without their own; "" = blank
         "team_lock": True,           # with sync on: mark open profiles in the storage, other PCs wait
         "team_user": "",             # employee name, written into journal entries
         "operator_mode": False,      # restricted mode for staff (see api.OPERATOR_ALLOWED)

@@ -16,13 +16,13 @@
       <div><div class="brand-name">RRK Browser</div><div class="brand-sub">rarity antidetect</div></div>
     </div>
     <nav>
-      <a class="nav-item" data-page="dash"><span data-icon="chart"></span>Обзор</a>
-      <a class="nav-item active" data-page="profiles"><span data-icon="users"></span>Профили<span class="nav-count" id="cnt-profiles">0</span></a>
+      <a title="Обзор" class="nav-item" data-page="dash"><span data-icon="chart"></span>Обзор</a>
+      <a title="Профили" class="nav-item active" data-page="profiles"><span data-icon="users"></span>Профили<span class="nav-count" id="cnt-profiles">0</span></a>
       <div class="folders" id="folders"></div>
-      <a class="nav-item" data-page="proxies"><span data-icon="globe"></span>Прокси<span class="nav-count" id="cnt-proxies">0</span></a>
-      <a class="nav-item" data-page="scenarios"><span data-icon="workflow"></span>Сценарии<span class="nav-count" id="cnt-scn">0</span></a>
-      <a class="nav-item" data-page="extensions"><span data-icon="puzzle"></span>Расширения<span class="nav-count" id="cnt-ext">0</span></a>
-      <a class="nav-item" data-page="settings"><span data-icon="settings"></span>Настройки<span class="nav-dot" id="update-dot" hidden></span></a>
+      <a title="Прокси" class="nav-item" data-page="proxies"><span data-icon="globe"></span>Прокси<span class="nav-count" id="cnt-proxies">0</span></a>
+      <a title="Сценарии" class="nav-item" data-page="scenarios"><span data-icon="workflow"></span>Сценарии<span class="nav-count" id="cnt-scn">0</span></a>
+      <a title="Расширения" class="nav-item" data-page="extensions"><span data-icon="puzzle"></span>Расширения<span class="nav-count" id="cnt-ext">0</span></a>
+      <a title="Настройки" class="nav-item" data-page="settings"><span data-icon="settings"></span>Настройки<span class="nav-dot" id="update-dot" hidden></span></a>
     </nav>
     <div class="sidebar-foot">
       <button class="op-pill" id="op-pill" hidden title="Выйти из режима оператора"><span data-icon="shield"></span><span>Режим оператора</span><b>выйти</b></button>
@@ -199,6 +199,7 @@
           <label class="toggle-row"><div><b>Автозамена мёртвого прокси</b><small>Если прокси не ответил при запуске, профилю назначится рабочий прокси из списка (сначала свободные)</small></div><span class="toggle"><input type="checkbox" data-set="proxy_autoreplace"><i></i></span></label>
           <label class="field"><span>Chrome или Edge для профилей Chromium <small class="faint">(пусто: найти самому)</small></span><input data-set="chromium_path" placeholder="C:\Program Files\Google\Chrome\Application\chrome.exe"><small class="hint" id="chromium-found"></small></label>
           <label class="field"><span>Одновременно запущено не больше <small class="faint">(0: без ограничения, остальные ждут в очереди)</small></span><input type="number" min="0" max="200" data-set="max_running"></label>
+          <label class="field"><span>Стартовая страница по умолчанию <small class="faint">(если у профиля своя не задана; пусто: пустая вкладка)</small></span><input data-set="default_start_url" placeholder="https://www.google.com/"></label>
           <label class="field"><span>Поисковик в адресной строке</span><select data-set="search_engine" id="search-engine"></select></label>
           <label class="field"><span>Сайты для «Проверить отпечаток» (по одному на строку)</span><textarea rows="3" data-set="check_sites" data-list></textarea></label>
         </div>

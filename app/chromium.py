@@ -196,6 +196,40 @@ def geo_for(ip: str) -> Dict[str, Any]:
         return {}
 
 
+# Playwright's own switches that a normal Chrome does not have. Some of them make the installed Chrome show
+# "You are using an unsupported command-line flag ... Stability and security will suffer" or
+# "Chrome is being controlled by automated test software" under the address bar; others turn off the
+# popup blocker, back/forward cache or component updates, which a real user always has.
+IGNORED_DEFAULT_ARGS = [
+    "--enable-automation",                               # "controlled by automated test software" bar
+    "--enable-unsafe-swiftshader",                       # "unsupported command-line flag" bar
+    "--unsafely-disable-devtools-self-xss-warnings",     # same bar
+    "--disable-infobars",                                # only works in Chrome for Testing anyway
+    "--disable-extensions",
+    "--disable-popup-blocking",
+    "--disable-back-forward-cache",
+    "--disable-component-update",
+    "--disable-default-apps",
+    "--disable-field-trial-config",
+    "--force-color-profile=srgb",
+]
+
+
+def mark_clean_exit(user_data_dir: Path) -> None:
+    """A window closed by the app or a killed process leaves exit_type "Crashed" in Preferences, and Chrome
+    then shows a "Restore pages?" bubble on the next start. Tabs are restored by the app itself."""
+    f = user_data_dir / "Default" / "Preferences"
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        prof = data.setdefault("profile", {})
+        if prof.get("exit_type") == "Normal" and prof.get("exited_cleanly") is True:
+            return
+        prof.update(exit_type="Normal", exited_cleanly=True)
+        f.write_text(json.dumps(data), encoding="utf-8")
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
 INIT_JS = (Path(__file__).with_name("chromium_init.js")).read_text(encoding="utf-8")
 
 
@@ -243,7 +277,7 @@ def build(profile: Profile, browser: Dict[str, str], proxy: Optional[ProxyInfo],
         executable_path=browser["path"],
         headless=headless,
         args=args,
-        ignore_default_args=["--enable-automation", "--disable-extensions"],
+        ignore_default_args=IGNORED_DEFAULT_ARGS,
         # Playwright adds --no-sandbox unless asked: Chrome then shows a yellow warning bar and runs less safely.
         # Only root on Linux cannot use the sandbox.
         chromium_sandbox=not (sys.platform.startswith("linux") and hasattr(os, "geteuid") and os.geteuid() == 0),
@@ -293,6 +327,7 @@ def launch(profile: Profile, proxy: Optional[ProxyInfo], bridge_port: int = 0, h
     if not browsers:
         raise RuntimeError("Не найден Chrome или Edge: установите один из них или укажите путь в Настройках")
     kw, cfg, override = build(profile, browsers[0], proxy, bridge_port, headless, exit_ip)
+    mark_clean_exit(Path(kw["user_data_dir"]))
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:

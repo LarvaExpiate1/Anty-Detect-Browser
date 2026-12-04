@@ -54,7 +54,7 @@ USER_SETTINGS = {"check_proxy_before_launch": bool, "api_enabled": bool, "api_po
                  "update_check": bool, "check_sites": list, "search_engine": str,
                  "proxy_autoreplace": bool, "warmup_sites": list, "warmup_count": int, "warmup_per_site": int,
                  "trash_days": int, "max_running": int, "theme": str, "sync_delay_max": int, "language": str,
-                 "thumbnails": bool, "chromium_path": str}
+                 "thumbnails": bool, "chromium_path": str, "default_start_url": str}
 # callable while the app is locked with a password
 JOURNAL_SCAN = 400  # journal entries per profile the overview reads
 UNLOCKED_METHODS = {"app_info", "unlock", "setup_status", "get_state", "running_count", "shutdown"}
@@ -905,6 +905,7 @@ class Api:
         if not self._launcher.launch(p, addons if p.use_extensions else [],
                                      thumbnails=bool(self._settings.get("thumbnails")),
                                      chromium_path=str(self._settings.get("chromium_path") or ""),
+                                     default_url=str(self._settings.get("default_start_url") or ""),
                                      pre_launch=self._team_acquire if self._team_on() else None,
                                      check_proxy_first=bool(self._settings.get("check_proxy_before_launch")),
                                      headless=kw.get("headless", False), script=kw.get("script", ""),
@@ -2482,6 +2483,10 @@ class Api:
                 v = str(v)
                 if k == "search_engine" and v not in SEARCH_ENGINES:
                     return _err("Неизвестный поисковик")
+                if k == "default_start_url":
+                    v = v.strip()
+                    if v and v != "about:blank" and "://" not in v:
+                        v = "https://" + v
             elif kind is int:
                 try:
                     v = int(v)

@@ -69,10 +69,14 @@ def build_options(profile: Profile, proxy: Optional[ProxyInfo], bridge_port: int
     return opts
 
 
-def startup_urls(profile: Profile) -> List[str]:
+def startup_urls(profile: Profile, default: str = "") -> List[str]:
+    """Saved tabs, else the profile's start page, else the app-wide start page ("" = a blank tab)."""
     if profile.restore_tabs and profile.saved_tabs:
         return list(profile.saved_tabs)
-    return [profile.start_url] if profile.start_url else []
+    if profile.start_url.strip():
+        return [profile.start_url.strip()]
+    default = default.strip()
+    return [default] if _real_url(default) else []
 
 
 class BrowserSession(threading.Thread):
@@ -108,6 +112,7 @@ class BrowserSession(threading.Thread):
         self.sync_follower = None             # sync.Follower while it repeats the leader's actions
         self.thumbnails = True                # save a small screenshot of the window now and then
         self.chromium_path = ""               # Chrome/Edge to use for Chromium profiles ("" = auto)
+        self.default_url = ""                 # start page when the profile has none ("" = blank tab)
         self.pre_launch = None                # callable(pid) -> error text or "": e.g. "open on another PC"
 
     def stop(self) -> None:
@@ -361,7 +366,9 @@ class BrowserSession(threading.Thread):
                 ctx.on("close", lambda *_: closed.set())
                 ctx.on("response", self._count)
                 self._apply_cookies(ctx)
-                urls = startup_urls(self.profile) + self.extra_urls
+                # links passed with the launch and hidden runs replace the default start page
+                default = "" if self.extra_urls or self.headless else self.default_url
+                urls = startup_urls(self.profile, default) + self.extra_urls
                 first = ctx.pages[0] if ctx.pages else ctx.new_page()
                 for i, url in enumerate(urls):
                     page = first if i == 0 else ctx.new_page()
@@ -465,10 +472,12 @@ class Launcher:
             kw.setdefault("set_status", self.set_profile_status)
             thumbs = kw.pop("thumbnails", True)
             cpath = kw.pop("chromium_path", "")
+            default_url = kw.pop("default_url", "")
             pre = kw.pop("pre_launch", None)
             s = BrowserSession(profile, self.on_status, self.on_exit, addons, on_ip=self.on_ip, **kw)
             s.thumbnails = thumbs
             s.chromium_path = cpath
+            s.default_url = default_url
             s.pre_launch = pre
             self.sessions[profile.id] = s
             s.start()
