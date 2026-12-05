@@ -81,6 +81,7 @@ def test_start_page_and_flags():
     # Playwright's test switches that make Chrome show warning bars are dropped
     for flag in ("--enable-automation", "--enable-unsafe-swiftshader", "--disable-popup-blocking"):
         assert flag in kw["ignore_default_args"]
+    assert not any("AutomationControlled" in a for a in kw["args"])  # Chrome warns about this flag
     g = "https://www.google.com/"
     assert startup_urls(Profile(name="a"), g) == [g]
     assert startup_urls(Profile(name="a"), "") == []

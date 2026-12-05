@@ -200,6 +200,9 @@ def geo_for(ip: str) -> Dict[str, Any]:
 # "You are using an unsupported command-line flag ... Stability and security will suffer" or
 # "Chrome is being controlled by automated test software" under the address bar; others turn off the
 # popup blocker, back/forward cache or component updates, which a real user always has.
+# Our own args must not add such flags either: --disable-blink-features=AutomationControlled shows
+# the same "unsupported command-line flag" bar in real Chrome; navigator.webdriver is hidden by
+# chromium_init.js instead.
 IGNORED_DEFAULT_ARGS = [
     "--enable-automation",                               # "controlled by automated test software" bar
     "--enable-unsafe-swiftshader",                       # "unsupported command-line flag" bar
@@ -257,7 +260,7 @@ def build(profile: Profile, browser: Dict[str, str], proxy: Optional[ProxyInfo],
 
     ua, meta = user_agent(profile.os, browser["kind"], browser.get("version", ""))
     win_w, win_h = min(screen[0], 1440), min(screen[1] - TASKBAR.get(profile.os, 40), 900)
-    args = [f"--user-agent={ua}", "--disable-blink-features=AutomationControlled", "--no-first-run",
+    args = [f"--user-agent={ua}", "--no-first-run",
             "--no-default-browser-check", f"--window-size={win_w},{win_h}"]
     if languages:
         args.append(f"--lang={languages[0]}")

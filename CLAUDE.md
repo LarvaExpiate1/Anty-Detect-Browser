@@ -91,7 +91,7 @@ ruff check app tests
    It should have 3 assets: `RRK-Browser-Setup-x.y.z.exe`, `RRK-Browser-macOS-arm64-x.y.z.zip`, `RRK-Browser-Linux-x64-x.y.z.tar.gz`.
 6. Update the README when a feature is user-visible.
 
-## What exists now (1.5.0)
+## What exists now (1.5.1)
 
 - **Profiles:**
   - folders, tags, colors, statuses, notes, custom fields, templates, trash, journal (with author and PC);
@@ -99,7 +99,7 @@ ruff check app tests
   - import from Dolphin/AdsPower/GoLogin/Multilogin/Octo and any CSV/XLSX/JSON;
   - cookies at creation and editing.
 - **Engines:** Camoufox (Firefox, deep spoofing) or the installed Chrome/Edge (JS/CDP-level spoofing).
-  - Chrome/Edge: Playwright's test switches that cause warning bars are dropped (`IGNORED_DEFAULT_ARGS` in `chromium.py`); check with `--disable-infobars` removed, since that flag hides bars only in Chrome for Testing.
+  - Chrome/Edge: Playwright's test switches that cause warning bars are dropped (`IGNORED_DEFAULT_ARGS` in `chromium.py`); check with `--disable-infobars` removed, since that flag hides bars only in Chrome for Testing. Our own `args` must not add flags Chrome calls unsupported either (e.g. `--disable-blink-features=AutomationControlled`): `navigator.webdriver` is hidden in `chromium_init.js`.
   - Profiles without a start page open `default_start_url` from settings (google.com by default).
 - **UI:** works down to 800×520; under 1100 px wide the sidebar collapses to icons (`styles.css`, section 1.4.2).
 - **Proxies:**
